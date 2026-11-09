@@ -11,6 +11,7 @@
 #define HTTP_IBUF 8192                      /* max request header + body */
 #define HTTP_OBUF_MAX (2u * 1024u * 1024u)  /* absolute ceiling of queued output per connection */
 #define HTTP_OBUF_KEEP (64u * 1024u)        /* a drained output buffer larger than this is freed */
+#define HTTP_FILE_CHUNK (256u * 1024u)      /* most file bytes sent per flush (one SD read per POLLOUT) */
 /* Queued-output cap for WebSocket connections, checked by http_ws_send(). The live hub stops
  * sending to a viewer whose backlog exceeds HUB_BACKLOG_MAX (192 KiB), so the most a viewer
  * can hold is that plus one maximum fragment (RTP_H264_AU_MAX, 1 MiB) plus meta, init and

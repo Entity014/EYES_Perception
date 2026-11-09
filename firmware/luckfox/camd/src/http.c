@@ -134,7 +134,9 @@ static void end_file_body(http_conn_t *c) {
     c->file_rem = 0;
 }
 
-/* Send file extents after the in-memory part. Returns 1 when done, 0 to wait for POLLOUT. */
+/* Send file extents after the in-memory part, at most one HTTP_FILE_CHUNK per call so a fast client
+ * cannot keep the main loop reading the card; POLLOUT brings the next chunk.
+ * Returns 1 when done, 0 to wait for POLLOUT. */
 static int flush_file(http_conn_t *c) {
     while (c->next_ext < c->n_ext) {
         if (c->file_fd < 0) {
@@ -144,18 +146,23 @@ static int flush_file(http_conn_t *c) {
             c->file_off = e->off;
             c->file_rem = e->len;
         }
-        while (c->file_rem > 0) {
+        int sent_chunk = 0;
+        if (c->file_rem > 0) {
             off_t off = (off_t)c->file_off;
-            size_t chunk = c->file_rem > (256u * 1024u) ? 256u * 1024u : (size_t)c->file_rem;
+            size_t chunk = c->file_rem > HTTP_FILE_CHUNK ? HTTP_FILE_CHUNK : (size_t)c->file_rem;
             ssize_t w = sendfile(c->fd, c->file_fd, &off, chunk);
-            if (w > 0) { c->file_off += (uint64_t)w; c->file_rem -= (uint64_t)w; c->sent = 1; continue; }
             if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) return 0;
-            c->closing = 1;                              /* peer gone, or the file shrank */
-            return 0;
+            if (w <= 0) { c->closing = 1; return 0; }    /* peer gone, or the file shrank */
+            c->file_off += (uint64_t)w;
+            c->file_rem -= (uint64_t)w;
+            c->sent = 1;
+            if (c->file_rem > 0) return 0;
+            sent_chunk = 1;
         }
         close(c->file_fd);
         c->file_fd = -1;
         c->next_ext++;
+        if (sent_chunk && c->next_ext < c->n_ext) return 0;   /* next extent on the next POLLOUT */
     }
     end_file_body(c);
     return 1;

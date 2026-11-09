@@ -203,6 +203,48 @@ static void streams_big_file_without_buffering_it(void) {
     http_server_free(&s);
 }
 
+/* A fast reader with big buffers: one handle() round must still read at most one chunk from the card. */
+static void one_chunk_per_round(void) {
+    http_server_t s;
+    http_server_init(&s, "127.0.0.1", 0, on_request, NULL, NULL, NULL);
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    int big = 8 << 20;
+    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &big, sizeof big);
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons((uint16_t)http_server_port(&s)) };
+    inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
+    connect(fd, (struct sockaddr *)&a, sizeof a);
+    fcntl(fd, F_SETFL, O_NONBLOCK);
+    pump(&s, 2);                                        /* accept */
+    for (int k = 0; k < HTTP_MAX_CONNS; k++)
+        if (s.conns[k].mode == CONN_HTTP) setsockopt(s.conns[k].fd, SOL_SOCKET, SO_SNDBUF, &big, sizeof big);
+    const char req[] = "GET /big HTTP/1.1\r\n\r\n";
+    send(fd, req, sizeof req - 1, 0);
+    size_t cap = BIG + 4096, got = 0;
+    uint8_t *buf = malloc(cap);
+    uint64_t max_step = 0;
+    for (int i = 0; i < 200000 && got < BIG; i++) {
+        uint64_t before[HTTP_MAX_CONNS];
+        for (int k = 0; k < HTTP_MAX_CONNS; k++) before[k] = s.conns[k].file_fd >= 0 ? s.conns[k].file_off : 0;
+        pump(&s, 1);
+        for (int k = 0; k < HTTP_MAX_CONNS; k++)
+            if (s.conns[k].mode == CONN_HTTP && s.conns[k].file_off > before[k] &&
+                s.conns[k].file_off - before[k] > max_step)
+                max_step = s.conns[k].file_off - before[k];
+        for (;;) {                                      /* drain everything that is there */
+            ssize_t r = recv(fd, buf + got, cap - got, 0);
+            if (r <= 0) break;
+            got += (size_t)r;
+        }
+    }
+    CHECK(got >= BIG);
+    CHECK(max_step > 0);
+    CHECK(max_step <= HTTP_FILE_CHUNK);
+    if (max_step > HTTP_FILE_CHUNK) fprintf(stderr, "    max file bytes in one round: %llu\n", (unsigned long long)max_step);
+    free(buf);
+    close(fd);
+    http_server_free(&s);
+}
+
 static int closes_seen;
 static void on_close(void *ctx, http_conn_t *c) { (void)ctx; (void)c; closes_seen++; }
 
@@ -239,6 +281,6 @@ static void extents_without_files_close_the_connection(void) {
 }
 
 TEST_MAIN(setup(); RUN(parses_ranges); RUN(slices_extents); RUN(rejects_chunked_requests);
-          RUN(serves_extents_with_ranges); RUN(streams_big_file_without_buffering_it);
+          RUN(serves_extents_with_ranges); RUN(streams_big_file_without_buffering_it); RUN(one_chunk_per_round);
           RUN(missing_file_aborts_connection);
           RUN(extents_without_files_close_the_connection); teardown())
