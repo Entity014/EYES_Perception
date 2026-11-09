@@ -50,10 +50,10 @@ void hub_reset_stream(live_hub_t *h) { h->have_pend = 0; }
 
 static void refresh_init(live_hub_t *h, const h264_params_t *p) {
     if (p->version == h->params_version && h->init_len) return;
+    sps_info_t si = { 0 };
+    if (sps_parse(p->sps, p->sps_len, &si) != 0) return;
     size_t n = fmp4_init_segment(h->init, sizeof h->init, p);
     if (n == 0) return;
-    sps_info_t si;
-    sps_parse(p->sps, p->sps_len, &si);
     char codec[16];
     sps_codec_string(&si, codec);
     snprintf(h->meta, sizeof h->meta, "{\"type\":\"meta\",\"codec\":\"%s\",\"width\":%d,\"height\":%d}",

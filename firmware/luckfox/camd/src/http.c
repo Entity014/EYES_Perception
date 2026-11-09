@@ -326,7 +326,7 @@ void http_server_handle(http_server_t *s, const struct pollfd *pfd, size_t n) {
             if (r > 0) {
                 c->ilen += (size_t)r;
                 if (c->mode == CONN_HTTP) handle_http_input(s, c);
-                else handle_ws_input(s, c);
+                if (c->mode == CONN_WS && c->ilen > 0 && !c->closing) handle_ws_input(s, c);
             } else if (r == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
                 c->closing = 1;
             }

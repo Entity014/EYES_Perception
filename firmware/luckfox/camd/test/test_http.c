@@ -165,5 +165,28 @@ static void refuses_ninth_connection(void) {
     http_server_free(&s);
 }
 
+static void ws_frame_in_upgrade_packet_is_handled(void) {
+    http_server_t s;
+    http_server_init(&s, "127.0.0.1", 0, on_request, on_ws, on_close, NULL);
+    int port = http_server_port(&s);
+    int before = ws_messages;
+    int fd = client(port);
+    const char up[] = "GET /live HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                      "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
+    uint8_t hello[] = { 0x81, 0x85, 0x37, 0xfa, 0x21, 0x3d, 0x7f, 0x9f, 0x4d, 0x51, 0x58 };
+    uint8_t pkt[sizeof up - 1 + sizeof hello];
+    memcpy(pkt, up, sizeof up - 1);                 /* upgrade and first frame in ONE send() */
+    memcpy(pkt + sizeof up - 1, hello, sizeof hello);
+    CHECK_EQ(send(fd, pkt, sizeof pkt, 0), (long)sizeof pkt);
+    char buf[512];
+    read_some(&s, fd, buf, sizeof buf);
+    CHECK(strstr(buf, "101 Switching Protocols") != NULL);
+    CHECK(strstr(buf, "\x81\x05Hello") != NULL);    /* echo of the frame that came with the upgrade */
+    CHECK_EQ(ws_messages, before + 1);
+    close(fd);
+    http_server_free(&s);
+}
+
 TEST_MAIN(RUN(parses_get_with_query_and_headers); RUN(parses_websocket_upgrade);
-          RUN(waits_for_body_and_rejects_garbage); RUN(serves_requests_and_websocket); RUN(refuses_ninth_connection))
+          RUN(waits_for_body_and_rejects_garbage); RUN(serves_requests_and_websocket); RUN(refuses_ninth_connection);
+          RUN(ws_frame_in_upgrade_packet_is_handled))

@@ -68,7 +68,10 @@ long rtsp_parse_response(const uint8_t *buf, size_t len, rtsp_resp_t *r) {
     if (len < 12 || strncmp(s, "RTSP/1.0 ", 9) != 0) return -1;
     r->status = atoi(s + 9);
     size_t clen = 0;
-    const char *line = memchr(s, '\n', (size_t)(hend - s)) + 1;
+    /* the status line's '\n' can sit one byte past hend ("\r\n\r\n" with no headers) */
+    const char *nl = memchr(s, '\n', (size_t)(hend - s) + 2);
+    if (!nl) return -1;
+    const char *line = nl + 1;
     char v[256];
     while (line < hend) {
         const char *eol = memchr(line, '\r', (size_t)(hend - line) + 1);

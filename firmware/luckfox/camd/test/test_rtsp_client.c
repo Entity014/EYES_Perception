@@ -31,6 +31,9 @@ static void parses_responses(void) {
     rtsp_resp_t r;
     CHECK_EQ(rtsp_parse_response((const uint8_t *)ok, sizeof ok - 1, &r), (long)sizeof ok - 1);
     CHECK_EQ(r.status, 200); CHECK_EQ(r.cseq, 3); CHECK_STR(r.session, "7A3F");
+    const char bare[] = "RTSP/1.0 200 OK\r\n\r\n";
+    CHECK_EQ(rtsp_parse_response((const uint8_t *)bare, sizeof bare - 1, &r), (long)sizeof bare - 1);
+    CHECK_EQ(r.status, 200); CHECK_EQ(r.cseq, 0); CHECK_STR(r.session, "");
     const char body[] = "RTSP/1.0 200 OK\r\nCSeq: 2\r\nContent-Base: rtsp://1.2.3.4/live/0/\r\nContent-Length: 4\r\n\r\nv=0\n";
     CHECK_EQ(rtsp_parse_response((const uint8_t *)body, sizeof body - 2, &r), 0);    /* body incomplete */
     CHECK_EQ(rtsp_parse_response((const uint8_t *)body, sizeof body - 1, &r), (long)sizeof body - 1);
