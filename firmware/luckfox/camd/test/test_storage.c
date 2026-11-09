@@ -1,0 +1,157 @@
+#include "test.h"
+#include "fixture.h"
+#include "storage.h"
+
+#include <sys/stat.h>
+#include <unistd.h>
+
+static char rec[64];
+
+static void mkpath(const char *id) {
+    char p[256];
+    snprintf(p, sizeof p, "%s/%s", rec, id);
+    mkdir(p, 0755);
+}
+
+static size_t part(const char *id, int n, size_t from, size_t to, uint32_t *seq, uint64_t *dts) {
+    char p[256];
+    size_t il;
+    store_part_path(p, sizeof p, rec, id, n);
+    return fx_write_part(p, from, to, seq, dts, &il);
+}
+
+static void append_index(const char *id, int n, uint32_t ms) {
+    char p[256], line[32];
+    store_index_path(p, sizeof p, rec, id);
+    store_index_line(line, sizeof line, n, ms);
+    FILE *f = fopen(p, "a"); fputs(line, f); fclose(f);
+}
+
+static void names(void) {
+    CHECK(store_valid_id("00042_20261109-153012"));
+    CHECK(store_valid_id("00001_notime"));
+    CHECK(!store_valid_id("0042_20261109-153012"));
+    CHECK(!store_valid_id("00042_20261109_153012"));
+    CHECK(!store_valid_id("../etc"));
+    CHECK(!store_valid_id("00042_notime/../x"));
+    CHECK(!store_valid_id(""));
+    CHECK_EQ(store_parse_part("001"), 1);
+    CHECK_EQ(store_parse_part("999"), 999);
+    CHECK_EQ(store_parse_part("000"), -1);
+    CHECK_EQ(store_parse_part("01"), -1);
+    CHECK_EQ(store_parse_part("001.mp4"), -1);
+    CHECK_EQ(store_parse_part("1a2"), -1);
+    char id[STORE_ID_LEN];
+    store_make_id(id, 42, 1794238212000LL);              /* 2026-11-09 15:30:12 UTC */
+    CHECK_STR(id, "00042_20261109-153012");
+    CHECK_EQ(store_id_start_ms(id), 1794238212000LL);
+    store_make_id(id, 7, -1);
+    CHECK_STR(id, "00007_notime");
+    CHECK_EQ(store_id_start_ms(id), -1);
+}
+
+static void next_seq(void) {
+    CHECK_EQ(store_next_seq("/nonexistent/rec"), 1);
+    CHECK_EQ(store_next_seq(rec), 1);
+    mkpath("00003_notime");
+    mkpath("00010_20261109-000000");
+    mkpath("junk");
+    CHECK_EQ(store_next_seq(rec), 11);
+    char p[256];
+    snprintf(p, sizeof p, "%s/00003_notime", rec); rmdir(p);
+    snprintf(p, sizeof p, "%s/00010_20261109-000000", rec); rmdir(p);
+    snprintf(p, sizeof p, "%s/junk", rec); rmdir(p);
+}
+
+static void lists_sessions_and_parts(void) {
+    const char *a = "00001_20261109-100000", *b = "00002_notime";
+    mkpath(a); mkpath(b);
+    uint32_t seq = 1; uint64_t dts = 0;
+    size_t a1 = part(a, 1, 0, 60, &seq, &dts);
+    size_t a2 = part(a, 2, 60, 120, &seq, &dts);
+    append_index(a, 1, 2000);                            /* part 2 closed by a "crash": no index line */
+    seq = 1; dts = 0;
+    size_t b1 = part(b, 1, 0, 30, &seq, &dts);
+    size_t b2 = part(b, 2, 30, 60, &seq, &dts);          /* being recorded */
+    append_index(b, 1, 1000);
+    store_active_t act = { b, 2, 1234 };
+    store_session_t *s; size_t n;
+    CHECK_EQ(store_list(rec, &act, &s, &n), 0);
+    CHECK_EQ(n, 2);
+    CHECK_STR(s[0].id, b);                               /* newest first */
+    CHECK_EQ(s[0].recording, 1);
+    CHECK_EQ(s[0].nparts, 2);
+    CHECK_EQ(s[0].parts[1].recording, 1);
+    CHECK_EQ(s[0].parts[1].duration_ms, 1234);
+    CHECK_EQ(s[0].duration_ms, 2234);
+    CHECK_EQ(s[0].start_ms, -1);
+    CHECK_STR(s[1].id, a);
+    CHECK_EQ(s[1].recording, 0);
+    CHECK_EQ(s[1].nparts, 2);
+    CHECK_EQ(s[1].parts[0].n, 1);
+    CHECK_EQ(s[1].parts[0].duration_ms, 2000);
+    CHECK_EQ(s[1].parts[1].duration_ms, 2000);           /* probed: 60 frames */
+    CHECK_EQ(s[1].parts[0].bytes, a1);
+    CHECK_EQ(s[1].bytes, a1 + a2);
+    CHECK_EQ(store_total_bytes(s, n), a1 + a2 + b1 + b2);
+    store_list_free(s, n);
+}
+
+static void joins_parts_into_one_stream(void) {
+    const char *a = "00001_20261109-100000";
+    extent_t *ext; size_t n; uint64_t total;
+    CHECK_EQ(store_concat(rec, a, &ext, &n, &total), 0);
+    CHECK_EQ(n, 2);
+    CHECK_EQ(ext[0].off, 0);
+    CHECK(ext[1].off > 0);                               /* part 2 starts after its init */
+    CHECK_EQ(total, ext[0].len + ext[1].len);
+    /* materialise the joined stream and check it plays as 120 frames / 4 s */
+    char out[256];
+    snprintf(out, sizeof out, "%s/joined.mp4", rec);
+    FILE *o = fopen(out, "wb");
+    for (size_t i = 0; i < n; i++) {
+        FILE *f = fopen(ext[i].path, "rb");
+        fseek(f, (long)ext[i].off, SEEK_SET);
+        uint8_t *buf = malloc(ext[i].len);
+        CHECK_EQ(fread(buf, 1, ext[i].len, f), ext[i].len);
+        fwrite(buf, 1, ext[i].len, o);
+        free(buf);
+        fclose(f);
+    }
+    fclose(o);
+    uint64_t il, ticks;
+    CHECK_EQ(fmp4_probe_file(out, &il, &ticks), 0);
+    CHECK_EQ(ticks, 120 * 3000);
+    unlink(out);
+    free(ext);
+    CHECK_EQ(store_concat(rec, "00099_notime", &ext, &n, &total), -1);
+    CHECK_EQ(store_concat(rec, "../x", &ext, &n, &total), -1);
+}
+
+static void deletes(void) {
+    const char *a = "00001_20261109-100000", *b = "00002_notime";
+    CHECK_EQ(store_delete_part(rec, a, 2), 0);
+    store_session_t *s; size_t n;
+    store_list(rec, NULL, &s, &n);
+    CHECK_EQ(n, 2);
+    CHECK_EQ(s[1].nparts, 1);
+    store_list_free(s, n);
+    CHECK_EQ(store_delete_part(rec, a, 2), -1);           /* already gone */
+    CHECK_EQ(store_delete_part(rec, a, 1), 0);            /* last part: session removed */
+    char p[256];
+    struct stat st;
+    snprintf(p, sizeof p, "%s/%s", rec, a);
+    CHECK(stat(p, &st) != 0);
+    CHECK_EQ(store_delete_session(rec, b), 0);
+    snprintf(p, sizeof p, "%s/%s", rec, b);
+    CHECK(stat(p, &st) != 0);
+    CHECK_EQ(store_delete_session(rec, b), -1);
+    CHECK_EQ(store_delete_session(rec, "../etc"), -1);
+    store_list(rec, NULL, &s, &n);
+    CHECK_EQ(n, 0);
+    store_list_free(s, n);
+}
+
+TEST_MAIN(fx_load(); snprintf(rec, sizeof rec, "/tmp/camd-store-XXXXXX"); if (!mkdtemp(rec)) return 1;
+          RUN(names); RUN(next_seq); RUN(lists_sessions_and_parts); RUN(joins_parts_into_one_stream); RUN(deletes);
+          rmdir(rec); fx_free())
