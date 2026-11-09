@@ -94,7 +94,7 @@ Every module is plain C11 with no dependencies outside libc. Every module except
 - **Start:** the button calls `POST /api/record/start`. The recorder arms, and recording begins at the next IDR (≤ 1 s, because the GOP is 30).
   - A session folder `rec/NNNNN_YYYYMMDD-HHMMSS/` is created and part `001.mp4` is opened.
   - `NNNNN` is a session counter, found at startup by scanning for the highest existing number.
-  - The timestamp is local time. If the clock is unset (year < 2024), the name becomes `NNNNN_notime`.
+  - The timestamp is UTC: the board has no time zone configured, and the page shows times in the viewer's local time. If the clock is unset (before 2024-01-01), the name becomes `NNNNN_notime`.
 - **Rotation:** at the first IDR after `segment_sec` (default 300 s) the current part is closed and `002.mp4` opens.
   - **Every part in a session gets a byte-identical init segment.**
   - `tfdt` (`baseMediaDecodeTime`) and the `mfhd` sequence number **carry on across parts**.
@@ -129,10 +129,12 @@ A session that is still recording cannot be downloaded or played as a whole, but
 - Live view keeps running behind the dialog.
 - The bandwidth cost is the stream bitrate, about 0.7 Mbps per viewer.
 
-**Open risk, spiked first (§8.1):**
+**Seek spike result (2026-11-09):**
 
-- Seeking in an fMP4 that has no `sidx` may be slow or broken in Safari.
-- **Fallback:** while recording, the writer appends each fragment's `(offset, size, dts)` to a sidecar `NNN.idx` file. The server then serves `init + generated sidx + fragments` (for both part and concat responses), with Range mapped across the inserted box.
+- Setup: a 300 s / 30 MB fMP4 from this writer (no `sidx`), served with Range at 1 MB/s.
+- Chrome reported the full duration and seeked anywhere in 14–17 ms, using 11 Range requests in total. No index is needed for Chrome.
+- Safari is unverified; Plan 3's acceptance check A4 covers it.
+- If Safari fails, the fallback stays as designed: the writer appends each fragment's `(offset, size, dts)` to a sidecar `NNN.idx` file. The server then serves `init + generated sidx + fragments`, with Range mapped across the inserted box.
 
 ## 6. HTTP API
 
@@ -192,7 +194,7 @@ If the card is ever replaced with a genuine one, the same code works with a dedi
 ### 8.1 Spikes (done before feature work)
 
 1. **Toolchain:** a static `arm-linux-gnueabihf-gcc` hello-world plus a socket test must run on the board (ARMv7 hard-float, `-static`).
-2. **Seeking:** play a hand-made fMP4 (built with ffmpeg from a recorded clip, with no `sidx`) through `<video src>` served from a Range-capable server. Seek on Chrome desktop, Chrome Android and Safari iOS 17+. If it fails, the §5.4 fallback becomes part of scope.
+2. **Seeking:** play a hand-made fMP4 (built with ffmpeg from a recorded clip, with no `sidx`) through `<video src>` served from a Range-capable server. Seek on Chrome desktop, Chrome Android and Safari iOS 17+. If it fails, the §5.4 fallback becomes part of scope. Done 2026-11-09 for Chrome (passes; see §5.4); Safari moves to acceptance check A4.
 
 ### 8.2 Build
 
