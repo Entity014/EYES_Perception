@@ -38,7 +38,7 @@ int cfg_set(cfg_t *c, const char *kv) {
     if (KEY("rtsp_url")) return set_str(c->rtsp_url, sizeof c->rtsp_url, v);
     if (KEY("http_port")) return set_int(&c->http_port, v, 1, 65535);
     if (KEY("web_dir")) return set_str(c->web_dir, sizeof c->web_dir, v);
-    if (KEY("rec_dir")) return set_str(c->rec_dir, sizeof c->rec_dir, v);
+    if (KEY("rec_dir")) return strlen(v) > CFG_REC_DIR_MAX ? -1 : set_str(c->rec_dir, sizeof c->rec_dir, v);
     if (KEY("segment_sec")) return set_int(&c->segment_sec, v, 10, 3600);
     if (KEY("min_free_mb")) return set_int(&c->min_free_mb, v, 0, 1 << 20);
     if (KEY("max_used_mb")) return set_int(&c->max_used_mb, v, 1, 1 << 20);

@@ -12,11 +12,14 @@
 
 typedef enum { WR_OPEN, WR_DATA, WR_CLOSE } wr_op_t;
 
+#define WR_PATH_MAX 256  /* incl. NUL */
+#define WR_LINE_MAX 64   /* incl. NUL */
+
 struct wr_msg {
     wr_op_t op;
-    char path[256];     /* OPEN: file; CLOSE: index */
-    char dir[256];      /* OPEN */
-    char line[64];      /* CLOSE */
+    char path[WR_PATH_MAX];     /* OPEN: file; CLOSE: index */
+    char dir[WR_PATH_MAX];      /* OPEN */
+    char line[WR_LINE_MAX];     /* CLOSE */
     uint8_t *data;      /* OPEN: init copy; DATA: owned buffer */
     size_t len;
     wr_msg_t *next;
@@ -137,6 +140,7 @@ static void push(writer_t *w, wr_msg_t *m) {
 }
 
 int writer_open(writer_t *w, const char *dir, const char *path, const uint8_t *init, size_t len) {
+    if (strlen(dir) >= WR_PATH_MAX || strlen(path) >= WR_PATH_MAX) return -1;     /* refuse, never truncate */
     wr_msg_t *m = calloc(1, sizeof *m);
     if (!m || !(m->data = malloc(len ? len : 1))) { free(m); return -1; }
     m->op = WR_OPEN;
@@ -165,6 +169,7 @@ int writer_write(writer_t *w, uint8_t *data, size_t len) {
 }
 
 int writer_close(writer_t *w, const char *index_path, const char *index_line) {
+    if (strlen(index_path) >= WR_PATH_MAX || strlen(index_line) >= WR_LINE_MAX) return -1;
     wr_msg_t *m = calloc(1, sizeof *m);
     if (!m) return -1;
     m->op = WR_CLOSE;

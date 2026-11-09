@@ -93,6 +93,23 @@ static void stop_drains_queue(void) {
     unlink(file); rmdir(dir);
 }
 
+static void long_paths_are_refused(void) {
+    writer_t w;
+    writer_start(&w, 1 << 20, 5000);
+    char longp[301], line[80];
+    memset(longp, 'p', sizeof longp - 1);
+    longp[sizeof longp - 1] = '\0';
+    CHECK_EQ(writer_open(&w, tmp, longp, (const uint8_t *)"I", 1), -1);       /* 300-char path: refused, not truncated */
+    CHECK_EQ(writer_open(&w, longp, "/tmp/x.mp4", (const uint8_t *)"I", 1), -1);
+    CHECK_EQ(writer_queued(&w), 0);
+    memset(line, '1', sizeof line - 1);
+    line[sizeof line - 1] = '\0';
+    CHECK_EQ(writer_close(&w, "/tmp/camd-index", line), -1);                  /* 79-char index line: refused */
+    writer_wait_idle(&w);
+    CHECK_EQ(writer_error(&w), 0);
+    writer_stop(&w);
+}
+
 TEST_MAIN(snprintf(tmp, sizeof tmp, "/tmp/camd-writer-XXXXXX"); if (!mkdtemp(tmp)) return 1;
           RUN(writes_file_and_index); RUN(bounded_queue_rejects_without_taking_ownership);
-          RUN(latches_errors); RUN(stop_drains_queue); rmdir(tmp))
+          RUN(latches_errors); RUN(stop_drains_queue); RUN(long_paths_are_refused); rmdir(tmp))

@@ -95,6 +95,24 @@ int store_index_line(char *out, size_t cap, int n, uint32_t duration_ms) {
 /* ---------- listing ---------- */
 
 /* Durations recorded in index: dur[n] for n in 1..STORE_MAX_PARTS, UINT32_MAX = not listed. */
+/* Next complete "NNN ms\n" line of an index. A torn last line (crash mid-append, no newline) or any
+ * other unparsable line is skipped, so its duration is never trusted. */
+static int next_index_line(FILE *f, int *n, unsigned *ms) {
+    char line[64];
+    while (fgets(line, sizeof line, f)) {
+        size_t len = strlen(line);
+        if (len == 0 || line[len - 1] != '\n') {      /* torn, or longer than the buffer: drop the rest */
+            if (len == sizeof line - 1) {
+                int c;
+                do c = fgetc(f); while (c != '\n' && c != EOF);
+            }
+            continue;
+        }
+        if (sscanf(line, "%d %u", n, ms) == 2) return 1;
+    }
+    return 0;
+}
+
 static void read_index(const char *rec_dir, const char *id, uint32_t *dur) {
     for (int i = 0; i <= STORE_MAX_PARTS; i++) dur[i] = UINT32_MAX;
     char path[EXTENT_PATH_MAX];
@@ -103,7 +121,7 @@ static void read_index(const char *rec_dir, const char *id, uint32_t *dur) {
     if (!f) return;
     int n;
     unsigned ms;
-    while (fscanf(f, "%d %u", &n, &ms) == 2)
+    while (next_index_line(f, &n, &ms))
         if (n >= 1 && n <= STORE_MAX_PARTS) dur[n] = ms;
     fclose(f);
 }
@@ -125,6 +143,7 @@ static int load_session(const char *rec_dir, const char *id, const store_active_
     if (!dur) { closedir(d); return -1; }
     read_index(rec_dir, id, dur);
     int is_active = active && active->id && !strcmp(active->id, id);
+    out->recording = is_active;                         /* from the descriptor: the file may not exist yet */
     size_t cap = 0;
     struct dirent *e;
     while ((e = readdir(d)) != NULL) {
@@ -156,7 +175,6 @@ static int load_session(const char *rec_dir, const char *id, const store_active_
         }
         out->bytes += p->bytes;
         out->duration_ms += p->duration_ms;
-        out->recording |= p->recording;
     }
     closedir(d);
     free(dur);
@@ -244,7 +262,7 @@ static int remove_index_entry(const char *rec_dir, const char *id, int n) {
     if (!out) { fclose(in); return -1; }
     int pn;
     unsigned ms;
-    while (fscanf(in, "%d %u", &pn, &ms) == 2)
+    while (next_index_line(in, &pn, &ms))
         if (pn != n) fprintf(out, "%03d %u\n", pn, ms);
     fclose(in);
     if (fclose(out) != 0) return -1;

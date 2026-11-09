@@ -152,6 +152,54 @@ static void deletes(void) {
     store_list_free(s, n);
 }
 
+static void active_session_is_recording_before_its_file_exists(void) {
+    const char *a = "00004_20261109-120000", *b = "00005_notime";
+    mkpath(a);
+    uint32_t seq = 1; uint64_t dts = 0;
+    part(a, 1, 0, 60, &seq, &dts);                      /* part 1 closed, part 2 OPEN still queued */
+    store_active_t act = { a, 2, 500 };
+    store_session_t *s; size_t n;
+    CHECK_EQ(store_list(rec, &act, &s, &n), 0);
+    CHECK_EQ(n, 1);
+    CHECK_EQ(s[0].recording, 1);
+    CHECK_EQ(s[0].nparts, 1);
+    CHECK_EQ(s[0].parts[0].recording, 0);
+    store_list_free(s, n);
+    mkpath(b);                                          /* a session with no part file at all */
+    store_active_t act2 = { b, 1, 0 };
+    CHECK_EQ(store_list(rec, &act2, &s, &n), 0);
+    CHECK_EQ(n, 2);
+    CHECK_STR(s[0].id, b);
+    CHECK_EQ(s[0].recording, 1);
+    CHECK_EQ(s[0].nparts, 0);
+    CHECK_EQ(s[1].recording, 0);
+    store_list_free(s, n);
+    CHECK_EQ(store_delete_session(rec, a), 0);
+    CHECK_EQ(store_delete_session(rec, b), 0);
+}
+
+static void torn_index_line_is_ignored(void) {
+    const char *a = "00006_notime";
+    mkpath(a);
+    uint32_t seq = 1; uint64_t dts = 0;
+    part(a, 1, 0, 60, &seq, &dts);                      /* probes to 2000 ms */
+    part(a, 2, 60, 120, &seq, &dts);                    /* probes to 2000 ms */
+    char p[256];
+    store_index_path(p, sizeof p, rec, a);
+    FILE *f = fopen(p, "w");
+    fputs("001 1000\n002 99", f);                       /* last line torn: no newline */
+    fclose(f);
+    store_session_t *s; size_t n;
+    CHECK_EQ(store_list(rec, NULL, &s, &n), 0);
+    CHECK_EQ(n, 1);
+    CHECK_EQ(s[0].nparts, 2);
+    CHECK_EQ(s[0].parts[0].duration_ms, 1000);
+    CHECK_EQ(s[0].parts[1].duration_ms, 2000);          /* probed, not 99 */
+    store_list_free(s, n);
+    CHECK_EQ(store_delete_session(rec, a), 0);
+}
+
 TEST_MAIN(fx_load(); snprintf(rec, sizeof rec, "/tmp/camd-store-XXXXXX"); if (!mkdtemp(rec)) return 1;
           RUN(names); RUN(next_seq); RUN(lists_sessions_and_parts); RUN(joins_parts_into_one_stream); RUN(deletes);
+          RUN(active_session_is_recording_before_its_file_exists); RUN(torn_index_line_is_ignored);
           rmdir(rec); fx_free())
