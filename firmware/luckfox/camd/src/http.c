@@ -9,8 +9,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/sendfile.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <fcntl.h>
 
 #include "ws.h"
 
@@ -77,6 +79,7 @@ long http_parse_request(const uint8_t *buf, size_t len, http_req_t *r) {
         else if (header_is(line, n, "Upgrade")) header_value(line, n, "Upgrade", upgrade_hdr, sizeof upgrade_hdr);
         else if (header_is(line, n, "Sec-WebSocket-Key")) header_value(line, n, "Sec-WebSocket-Key", r->ws_key, sizeof r->ws_key);
         else if (header_is(line, n, "Range")) header_value(line, n, "Range", r->range, sizeof r->range);
+        else if (header_is(line, n, "Transfer-Encoding")) r->chunked = 1;
         else if (header_is(line, n, "Content-Length")) {
             header_value(line, n, "Content-Length", tmp, sizeof tmp);
             char *end;
@@ -86,6 +89,7 @@ long http_parse_request(const uint8_t *buf, size_t len, http_req_t *r) {
         }
         line = eol + 2;
     }
+    if (r->chunked) return -1;                           /* no chunked request bodies */
     if (contains_token(conn_hdr, "close")) r->keep_alive = 0;
     if (contains_token(conn_hdr, "keep-alive")) r->keep_alive = 1;
     r->upgrade_ws = contains_token(upgrade_hdr, "websocket") && contains_token(conn_hdr, "upgrade");
@@ -121,6 +125,42 @@ static int queue(http_conn_t *c, const void *data, size_t n) {
     return 0;
 }
 
+static void end_file_body(http_conn_t *c) {
+    if (c->file_fd >= 0) close(c->file_fd);
+    c->file_fd = -1;
+    free(c->ext);
+    c->ext = NULL;
+    c->n_ext = c->next_ext = 0;
+    c->file_rem = 0;
+}
+
+/* Send file extents after the in-memory part. Returns 1 when done, 0 to wait for POLLOUT. */
+static int flush_file(http_conn_t *c) {
+    while (c->next_ext < c->n_ext) {
+        if (c->file_fd < 0) {
+            const extent_t *e = &c->ext[c->next_ext];
+            c->file_fd = open(e->path, O_RDONLY | O_CLOEXEC);
+            if (c->file_fd < 0) { c->closing = 1; return 0; }   /* headers are out: can only abort */
+            c->file_off = e->off;
+            c->file_rem = e->len;
+        }
+        while (c->file_rem > 0) {
+            off_t off = (off_t)c->file_off;
+            size_t chunk = c->file_rem > (256u * 1024u) ? 256u * 1024u : (size_t)c->file_rem;
+            ssize_t w = sendfile(c->fd, c->file_fd, &off, chunk);
+            if (w > 0) { c->file_off += (uint64_t)w; c->file_rem -= (uint64_t)w; c->sent = 1; continue; }
+            if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) return 0;
+            c->closing = 1;                              /* peer gone, or the file shrank */
+            return 0;
+        }
+        close(c->file_fd);
+        c->file_fd = -1;
+        c->next_ext++;
+    }
+    end_file_body(c);
+    return 1;
+}
+
 static void flush(http_conn_t *c) {
     while (c->ooff < c->olen) {
         ssize_t w = send(c->fd, c->obuf + c->ooff, c->olen - c->ooff, MSG_NOSIGNAL);
@@ -135,10 +175,13 @@ static void flush(http_conn_t *c) {
         c->obuf = NULL;
         c->ocap = 0;
     }
+    if (c->ext && !flush_file(c)) return;
     if (c->close_after_write) c->closing = 1;
 }
 
 size_t http_conn_backlog(const http_conn_t *c) { return c->olen - c->ooff; }
+
+int http_conn_busy(const http_conn_t *c) { return http_conn_backlog(c) > 0 || c->ext != NULL; }
 
 static const char *reason(int status) {
     switch (status) {
@@ -149,21 +192,75 @@ static const char *reason(int status) {
     case 404: return "Not Found";
     case 405: return "Method Not Allowed";
     case 409: return "Conflict";
+    case 413: return "Payload Too Large";
+    case 500: return "Internal Server Error";
     case 416: return "Range Not Satisfiable";
     case 503: return "Service Unavailable";
     default: return "Error";
     }
 }
 
-void http_respond(http_conn_t *c, int status, const char *content_type, const void *body, size_t len) {
-    char head[512];
+static int queue_head(http_conn_t *c, int status, const char *content_type, const char *extra, uint64_t len) {
+    char head[1024];
     int n = snprintf(head, sizeof head,
-                     "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\n"
-                     "Cache-Control: no-store\r\nConnection: %s\r\n\r\n",
-                     status, reason(status), content_type, len, c->keep_alive ? "keep-alive" : "close");
-    if (queue(c, head, (size_t)n) != 0 || (len && queue(c, body, len) != 0)) { c->closing = 1; return; }
+                     "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %llu\r\n%sConnection: %s\r\n\r\n",
+                     status, reason(status), content_type, (unsigned long long)len,
+                     extra ? extra : "Cache-Control: no-store\r\n", c->keep_alive ? "keep-alive" : "close");
+    if (n < 0 || (size_t)n >= sizeof head) return -1;
+    return queue(c, head, (size_t)n);
+}
+
+void http_respond_ex(http_conn_t *c, int status, const char *content_type, const char *extra_headers,
+                     const void *body, size_t len) {
+    if (queue_head(c, status, content_type, extra_headers, len) != 0 || (len && queue(c, body, len) != 0)) {
+        c->closing = 1;
+        return;
+    }
     if (!c->keep_alive) c->close_after_write = 1;
     flush(c);
+}
+
+void http_respond(http_conn_t *c, int status, const char *content_type, const void *body, size_t len) {
+    http_respond_ex(c, status, content_type, NULL, body, len);
+}
+
+void http_respond_extents(http_conn_t *c, int status, const char *content_type, const char *extra_headers,
+                          const extent_t *ext, size_t n, uint64_t total) {
+    if (queue_head(c, status, content_type, extra_headers, total) != 0) { c->closing = 1; return; }
+    if (n > 0 && total > 0) {
+        c->ext = malloc(n * sizeof *ext);
+        if (!c->ext) { c->closing = 1; return; }
+        memcpy(c->ext, ext, n * sizeof *ext);
+        c->n_ext = n;
+        c->next_ext = 0;
+        c->file_fd = -1;
+    }
+    if (!c->keep_alive) c->close_after_write = 1;
+    flush(c);
+}
+
+int http_parse_range(const char *range, uint64_t total, uint64_t *start, uint64_t *end) {
+    if (strncmp(range, "bytes=", 6) != 0 || strchr(range, ',')) return 0;
+    const char *p = range + 6;
+    char *e;
+    if (*p == '-') {                                     /* suffix: last N bytes */
+        unsigned long long n = strtoull(p + 1, &e, 10);
+        if (e == p + 1 || *e) return 0;
+        if (n == 0 || total == 0) return -1;
+        *start = n >= total ? 0 : total - n;
+        *end = total - 1;
+        return 1;
+    }
+    unsigned long long a = strtoull(p, &e, 10);
+    if (e == p || *e != '-') return 0;
+    if (a >= total) return -1;
+    const char *q = e + 1;
+    if (*q == '\0') { *start = a; *end = total - 1; return 1; }
+    unsigned long long b = strtoull(q, &e, 10);
+    if (*e || b < a) return 0;
+    *start = a;
+    *end = b >= total ? total - 1 : b;
+    return 1;
 }
 
 int http_ws_accept(http_conn_t *c, const http_req_t *r) {
@@ -234,6 +331,7 @@ static void conn_free(http_server_t *s, http_conn_t *c) {
     if (s->on_close) s->on_close(s->ctx, c);
     close(c->fd);
     free(c->obuf);
+    if (c->ext) end_file_body(c);
     memset(c, 0, sizeof *c);
     c->fd = -1;
 }
@@ -255,7 +353,7 @@ size_t http_server_pollfds(http_server_t *s, struct pollfd *pfd, size_t max) {
         /* One response in flight per HTTP connection: stop reading while it is queued, so
          * TCP backpressure reaches the client. Nothing more is read once we are closing. */
         short ev = 0;
-        int pending = http_conn_backlog(c) > 0;
+        int pending = http_conn_busy(c);
         if (!c->close_after_write && (c->mode == CONN_WS || !pending)) ev |= POLLIN;
         if (pending) ev |= POLLOUT;
         pfd[n] = (struct pollfd){ .fd = c->fd, .events = ev };
@@ -280,6 +378,7 @@ static void accept_all(http_server_t *s, uint64_t now_ms) {
         }
         memset(slot, 0, sizeof *slot);
         slot->fd = fd;
+        slot->file_fd = -1;
         slot->mode = CONN_HTTP;
         slot->last_activity_ms = now_ms;
     }
@@ -287,7 +386,7 @@ static void accept_all(http_server_t *s, uint64_t now_ms) {
 
 static void handle_http_input(http_server_t *s, http_conn_t *c) {
     while (c->ilen > 0 && c->mode == CONN_HTTP && !c->closing && !c->close_after_write &&
-           http_conn_backlog(c) == 0) {                  /* next request only after this response */
+           !http_conn_busy(c)) {                         /* next request only after this response */
         http_req_t r;
         long used = http_parse_request(c->ibuf, c->ilen, &r);
         if (used == 0) return;
@@ -348,7 +447,7 @@ void http_server_handle(http_server_t *s, const struct pollfd *pfd, size_t n, ui
                 c->last_activity_ms = now_ms;
                 handle_input(s, c);
             } else if (r == 0) {                         /* peer half-closed */
-                if (http_conn_backlog(c)) c->close_after_write = 1;   /* deliver what is queued */
+                if (http_conn_busy(c)) c->close_after_write = 1;      /* deliver what is queued */
                 else c->closing = 1;
             } else if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
                 c->closing = 1;
@@ -358,7 +457,7 @@ void http_server_handle(http_server_t *s, const struct pollfd *pfd, size_t n, ui
         if (!c->closing && (pfd[k].revents & (POLLOUT | POLLHUP))) {
             flush(c);
             /* the response is out: answer the next pipelined request */
-            if (!c->closing && c->mode == CONN_HTTP && c->ilen > 0 && http_conn_backlog(c) == 0) handle_input(s, c);
+            if (!c->closing && c->mode == CONN_HTTP && c->ilen > 0 && !http_conn_busy(c)) handle_input(s, c);
         }
         if (c->sent) { c->last_activity_ms = now_ms; c->sent = 0; }
         if (c->closing) conn_free(s, c);

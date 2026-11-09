@@ -5,6 +5,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "extent.h"
+
 #define HTTP_MAX_CONNS 8
 #define HTTP_IBUF 8192                      /* max request header + body */
 #define HTTP_OBUF_MAX (2u * 1024u * 1024u)  /* absolute ceiling of queued output per connection */
@@ -25,6 +27,7 @@ typedef struct {
     char ws_key[64];
     char range[64];
     int upgrade_ws;        /* Upgrade: websocket */
+    int chunked;           /* Transfer-Encoding present: rejected by the parser */
     int keep_alive;
     size_t content_length;
     const uint8_t *body;   /* points into the connection's input buffer */
@@ -44,6 +47,11 @@ typedef struct {
     int keep_alive;        /* of the request currently being answered */
     uint64_t last_activity_ms;   /* accept, or the last recv/send progress */
     int sent;              /* send progress not yet stamped into last_activity_ms */
+    /* file body still to send after obuf drains (http_respond_extents) */
+    extent_t *ext;
+    size_t n_ext, next_ext;
+    int file_fd;           /* open file of ext[next_ext], or -1 */
+    uint64_t file_off, file_rem;
 } http_conn_t;
 
 typedef struct http_server http_server_t;
@@ -79,15 +87,28 @@ void http_server_handle(http_server_t *s, const struct pollfd *pfd, size_t n, ui
  * Call once per main-loop iteration. */
 void http_server_tick(http_server_t *s, uint64_t now_ms);
 
-/* Queue a complete response. Connection is kept alive unless the request asked to close. */
+/* Queue a complete response. Connection is kept alive unless the request asked to close.
+ * Sends "Cache-Control: no-store". */
 void http_respond(http_conn_t *c, int status, const char *content_type, const void *body, size_t len);
+/* Same, with extra header lines (each ending in \r\n) replacing the default Cache-Control. */
+void http_respond_ex(http_conn_t *c, int status, const char *content_type, const char *extra_headers,
+                     const void *body, size_t len);
+/* Respond with a body read from files with sendfile(): ext[0..n) are copied, total is their sum.
+ * Files are opened when their turn comes; a file that cannot be read aborts the connection. */
+void http_respond_extents(http_conn_t *c, int status, const char *content_type, const char *extra_headers,
+                          const extent_t *ext, size_t n, uint64_t total);
+/* Range header for a body of `total` bytes. Returns 0 if absent or not usable (send everything),
+ * 1 for a satisfiable single range [*start, *end] (inclusive), -1 if unsatisfiable (416). */
+int http_parse_range(const char *range, uint64_t total, uint64_t *start, uint64_t *end);
 
 /* Switch to WebSocket (sends 101). Returns 0, or -1 if the request is not a valid upgrade. */
 int http_ws_accept(http_conn_t *c, const http_req_t *r);
 /* Queue one WS message. Returns 0, or -1 (nothing queued) if it would exceed HTTP_WS_OBUF_MAX
  * or the connection is closing. */
 int http_ws_send(http_conn_t *c, int opcode, const void *data, size_t len);
-/* Bytes queued but not yet written to the socket. */
+/* Bytes queued in memory but not yet written to the socket (file bodies not included). */
 size_t http_conn_backlog(const http_conn_t *c);
+/* A response (memory or file body) is still being sent. */
+int http_conn_busy(const http_conn_t *c);
 /* Number of connections in WebSocket mode. */
 int http_server_ws_count(const http_server_t *s);
