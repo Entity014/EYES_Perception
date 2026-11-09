@@ -11,7 +11,7 @@
 #include "rtp_h264.h"
 
 #define HUB_MAX_CLIENTS 3
-#define HUB_BACKLOG_MAX (512u * 1024u)
+#define HUB_BACKLOG_MAX (192u * 1024u)   /* ~2 s at 0.7 Mbps; one 25-250 KB IDR still fits */
 
 typedef struct {
     /* returns 0 if queued, -1 if not */

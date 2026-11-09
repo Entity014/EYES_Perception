@@ -7,7 +7,16 @@
 
 #define HTTP_MAX_CONNS 8
 #define HTTP_IBUF 8192                      /* max request header + body */
-#define HTTP_OBUF_MAX (2u * 1024u * 1024u)  /* max queued output per connection */
+#define HTTP_OBUF_MAX (2u * 1024u * 1024u)  /* absolute ceiling of queued output per connection */
+#define HTTP_OBUF_KEEP (64u * 1024u)        /* a drained output buffer larger than this is freed */
+/* Queued-output cap for WebSocket connections, checked by http_ws_send(). The live hub stops
+ * sending to a viewer whose backlog exceeds HUB_BACKLOG_MAX (192 KiB), so the most a viewer
+ * can hold is that plus one maximum fragment (RTP_H264_AU_MAX, 1 MiB) plus meta, init and
+ * frame headers (< 4 KiB). Written as a number so http.c does not depend on the hub;
+ * main.c checks it against the hub constants at compile time. */
+#define HTTP_WS_OBUF_MAX ((192u + 1024u + 4u) * 1024u)
+#define HTTP_IDLE_MS 15000                  /* HTTP connection with no traffic is closed */
+#define HTTP_WS_IDLE_MS 60000               /* WebSocket with no traffic (sends count) is closed */
 
 typedef struct {
     char method[8];
@@ -33,6 +42,8 @@ typedef struct {
     int close_after_write;
     int closing;
     int keep_alive;        /* of the request currently being answered */
+    uint64_t last_activity_ms;   /* accept, or the last recv/send progress */
+    int sent;              /* send progress not yet stamped into last_activity_ms */
 } http_conn_t;
 
 typedef struct http_server http_server_t;
@@ -62,15 +73,19 @@ void http_server_free(http_server_t *s);
 
 /* Fill pollfds (listener + live connections). Returns the number used (<= HTTP_MAX_CONNS + 1). */
 size_t http_server_pollfds(http_server_t *s, struct pollfd *pfd, size_t max);
-/* Process results for the entries filled by the last http_server_pollfds(). */
-void http_server_handle(http_server_t *s, const struct pollfd *pfd, size_t n);
+/* Process results for the entries filled by the last http_server_pollfds(). now_ms: monotonic clock. */
+void http_server_handle(http_server_t *s, const struct pollfd *pfd, size_t n, uint64_t now_ms);
+/* Close connections idle longer than HTTP_IDLE_MS (HTTP) or HTTP_WS_IDLE_MS (WebSocket).
+ * Call once per main-loop iteration. */
+void http_server_tick(http_server_t *s, uint64_t now_ms);
 
 /* Queue a complete response. Connection is kept alive unless the request asked to close. */
 void http_respond(http_conn_t *c, int status, const char *content_type, const void *body, size_t len);
 
 /* Switch to WebSocket (sends 101). Returns 0, or -1 if the request is not a valid upgrade. */
 int http_ws_accept(http_conn_t *c, const http_req_t *r);
-/* Queue one WS message. Returns 0, or -1 if it would exceed HTTP_OBUF_MAX (nothing queued). */
+/* Queue one WS message. Returns 0, or -1 (nothing queued) if it would exceed HTTP_WS_OBUF_MAX
+ * or the connection is closing. */
 int http_ws_send(http_conn_t *c, int opcode, const void *data, size_t len);
 /* Bytes queued but not yet written to the socket. */
 size_t http_conn_backlog(const http_conn_t *c);

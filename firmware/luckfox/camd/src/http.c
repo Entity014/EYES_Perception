@@ -14,6 +14,8 @@
 
 #include "ws.h"
 
+_Static_assert(HTTP_WS_OBUF_MAX <= HTTP_OBUF_MAX, "WS cap must not exceed the absolute ceiling");
+
 /* ---------- request parsing ---------- */
 
 static int header_is(const char *line, size_t n, const char *name) {
@@ -108,6 +110,7 @@ static int queue(http_conn_t *c, const void *data, size_t n) {
     if (c->olen + n > c->ocap) {
         size_t cap = c->ocap ? c->ocap : 16384;
         while (cap < c->olen + n) cap *= 2;
+        if (cap > HTTP_OBUF_MAX) cap = HTTP_OBUF_MAX;   /* olen + n <= HTTP_OBUF_MAX here */
         uint8_t *nb = realloc(c->obuf, cap);
         if (!nb) return -1;
         c->obuf = nb;
@@ -121,12 +124,17 @@ static int queue(http_conn_t *c, const void *data, size_t n) {
 static void flush(http_conn_t *c) {
     while (c->ooff < c->olen) {
         ssize_t w = send(c->fd, c->obuf + c->ooff, c->olen - c->ooff, MSG_NOSIGNAL);
-        if (w > 0) { c->ooff += (size_t)w; continue; }
+        if (w > 0) { c->ooff += (size_t)w; c->sent = 1; continue; }
         if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) return;
         c->closing = 1;                                  /* peer gone */
         return;
     }
     c->ooff = c->olen = 0;
+    if (c->ocap > HTTP_OBUF_KEEP) {                      /* don't sit on a burst-sized buffer */
+        free(c->obuf);
+        c->obuf = NULL;
+        c->ocap = 0;
+    }
     if (c->close_after_write) c->closing = 1;
 }
 
@@ -176,8 +184,9 @@ int http_ws_accept(http_conn_t *c, const http_req_t *r) {
 
 int http_ws_send(http_conn_t *c, int opcode, const void *data, size_t len) {
     uint8_t h[10];
+    if (c->close_after_write || c->closing) return -1;   /* nothing after a CLOSE / on a dying conn */
     size_t hl = ws_frame_header(h, opcode, len);
-    if (http_conn_backlog(c) + hl + len > HTTP_OBUF_MAX) return -1;
+    if (http_conn_backlog(c) + hl + len > HTTP_WS_OBUF_MAX) return -1;
     if (queue(c, h, hl) != 0 || queue(c, data, len) != 0) { c->closing = 1; return -1; }
     flush(c);
     return 0;
@@ -243,15 +252,19 @@ size_t http_server_pollfds(http_server_t *s, struct pollfd *pfd, size_t max) {
     for (int i = 0; i < HTTP_MAX_CONNS && n < max; i++) {
         http_conn_t *c = &s->conns[i];
         if (c->mode == CONN_FREE) continue;
-        short ev = POLLIN;
-        if (http_conn_backlog(c)) ev |= POLLOUT;
+        /* One response in flight per HTTP connection: stop reading while it is queued, so
+         * TCP backpressure reaches the client. Nothing more is read once we are closing. */
+        short ev = 0;
+        int pending = http_conn_backlog(c) > 0;
+        if (!c->close_after_write && (c->mode == CONN_WS || !pending)) ev |= POLLIN;
+        if (pending) ev |= POLLOUT;
         pfd[n] = (struct pollfd){ .fd = c->fd, .events = ev };
         s->pfd_conn[n++] = i;
     }
     return n;
 }
 
-static void accept_all(http_server_t *s) {
+static void accept_all(http_server_t *s, uint64_t now_ms) {
     for (;;) {
         int fd = accept4(s->listen_fd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
         if (fd < 0) return;
@@ -268,11 +281,13 @@ static void accept_all(http_server_t *s) {
         memset(slot, 0, sizeof *slot);
         slot->fd = fd;
         slot->mode = CONN_HTTP;
+        slot->last_activity_ms = now_ms;
     }
 }
 
 static void handle_http_input(http_server_t *s, http_conn_t *c) {
-    while (c->ilen > 0 && c->mode == CONN_HTTP && !c->closing && !c->close_after_write) {
+    while (c->ilen > 0 && c->mode == CONN_HTTP && !c->closing && !c->close_after_write &&
+           http_conn_backlog(c) == 0) {                  /* next request only after this response */
         http_req_t r;
         long used = http_parse_request(c->ibuf, c->ilen, &r);
         if (used == 0) return;
@@ -311,30 +326,54 @@ static void handle_ws_input(http_server_t *s, http_conn_t *c) {
     }
 }
 
-void http_server_handle(http_server_t *s, const struct pollfd *pfd, size_t n) {
+static void handle_input(http_server_t *s, http_conn_t *c) {
+    if (c->mode == CONN_HTTP) handle_http_input(s, c);
+    if (c->mode == CONN_WS && c->ilen > 0 && !c->closing) handle_ws_input(s, c);
+}
+
+void http_server_handle(http_server_t *s, const struct pollfd *pfd, size_t n, uint64_t now_ms) {
     for (size_t k = 0; k < n; k++) {
         int idx = s->pfd_conn[k];
         if (idx < 0) {
-            if (pfd[k].revents & POLLIN) accept_all(s);
+            if (pfd[k].revents & POLLIN) accept_all(s, now_ms);
             continue;
         }
         http_conn_t *c = &s->conns[idx];
         if (c->mode == CONN_FREE || c->fd != pfd[k].fd) continue;
         if (pfd[k].revents & (POLLERR | POLLNVAL)) c->closing = 1;
-        if (!c->closing && (pfd[k].revents & (POLLIN | POLLHUP))) {
+        if (!c->closing && (pfd[k].events & POLLIN) && (pfd[k].revents & (POLLIN | POLLHUP))) {
             ssize_t r = recv(c->fd, c->ibuf + c->ilen, sizeof c->ibuf - c->ilen, 0);
             if (r > 0) {
                 c->ilen += (size_t)r;
-                if (c->mode == CONN_HTTP) handle_http_input(s, c);
-                if (c->mode == CONN_WS && c->ilen > 0 && !c->closing) handle_ws_input(s, c);
-            } else if (r == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
+                c->last_activity_ms = now_ms;
+                handle_input(s, c);
+            } else if (r == 0) {                         /* peer half-closed */
+                if (http_conn_backlog(c)) c->close_after_write = 1;   /* deliver what is queued */
+                else c->closing = 1;
+            } else if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
                 c->closing = 1;
             }
         }
-        if (!c->closing && (pfd[k].revents & POLLOUT)) flush(c);
+        /* POLLHUP without reading: flush to find out whether the peer is gone (send fails). */
+        if (!c->closing && (pfd[k].revents & (POLLOUT | POLLHUP))) {
+            flush(c);
+            /* the response is out: answer the next pipelined request */
+            if (!c->closing && c->mode == CONN_HTTP && c->ilen > 0 && http_conn_backlog(c) == 0) handle_input(s, c);
+        }
+        if (c->sent) { c->last_activity_ms = now_ms; c->sent = 0; }
         if (c->closing) conn_free(s, c);
     }
     /* connections closed by a send failure while serving another connection */
     for (int i = 0; i < HTTP_MAX_CONNS; i++)
         if (s->conns[i].mode != CONN_FREE && s->conns[i].closing) conn_free(s, &s->conns[i]);
+}
+
+void http_server_tick(http_server_t *s, uint64_t now_ms) {
+    for (int i = 0; i < HTTP_MAX_CONNS; i++) {
+        http_conn_t *c = &s->conns[i];
+        if (c->mode == CONN_FREE) continue;
+        if (c->sent) { c->last_activity_ms = now_ms; c->sent = 0; }   /* sends made outside handle() */
+        uint64_t limit = c->mode == CONN_WS ? HTTP_WS_IDLE_MS : HTTP_IDLE_MS;
+        if (c->closing || now_ms - c->last_activity_ms > limit) conn_free(s, c);
+    }
 }

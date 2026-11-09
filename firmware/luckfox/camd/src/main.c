@@ -17,6 +17,9 @@
 #include "web_assets.h"
 #include "ws.h"
 
+/* http.h states the WS output cap as a number; it must hold the hub's worst case. */
+_Static_assert(HTTP_WS_OBUF_MAX >= HUB_BACKLOG_MAX + RTP_H264_AU_MAX + 4096, "HTTP_WS_OBUF_MAX too small for the hub");
+
 typedef struct {
     cfg_t cfg;
     rtsp_client_t rtsp;
@@ -108,7 +111,7 @@ static void on_request(void *ctx, http_server_t *s, http_conn_t *c, const http_r
     } else if (get && strcmp(r->path, "/live") == 0) {
         if (hub_count(&a->hub) >= HUB_MAX_CLIENTS) { http_respond(c, 503, "text/plain", "too many viewers\n", 17); return; }
         if (http_ws_accept(c, r) != 0) { http_respond(c, 400, "text/plain", "websocket only\n", 15); return; }
-        hub_add(&a->hub, c);
+        if (hub_add(&a->hub, c) != 0) c->closing = 1;   /* no hub slot: don't keep an idle WS */
     } else {
         http_respond(c, 404, "text/plain", "not found\n", 10);
     }
@@ -180,8 +183,9 @@ int main(int argc, char **argv) {
         now = now_ms();
         if (r > 0) {
             if (have_rtsp && pfd[0].revents) rtsp_client_handle(&a->rtsp, pfd[0].revents, now);
-            http_server_handle(&a->http, pfd + n, hn);
+            http_server_handle(&a->http, pfd + n, hn, now);
         }
+        http_server_tick(&a->http, now);
         update_stats(a, now);
     }
 
