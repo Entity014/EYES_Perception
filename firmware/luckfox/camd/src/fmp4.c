@@ -1,0 +1,172 @@
+#include "fmp4.h"
+
+#include <string.h>
+
+#include "h264_sps.h"
+
+typedef struct {
+    uint8_t *p;
+    size_t cap, len;
+    int overflow;
+} bw_t;
+
+static void put(bw_t *w, const void *src, size_t n) {
+    if (w->overflow || w->len + n > w->cap) { w->overflow = 1; return; }
+    memcpy(w->p + w->len, src, n);
+    w->len += n;
+}
+static void u8(bw_t *w, uint8_t v) { put(w, &v, 1); }
+static void u16(bw_t *w, uint16_t v) { uint8_t b[2] = { (uint8_t)(v >> 8), (uint8_t)v }; put(w, b, 2); }
+static void u32(bw_t *w, uint32_t v) {
+    uint8_t b[4] = { (uint8_t)(v >> 24), (uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v };
+    put(w, b, 4);
+}
+static void u64(bw_t *w, uint64_t v) { u32(w, (uint32_t)(v >> 32)); u32(w, (uint32_t)v); }
+static void zeros(bw_t *w, size_t n) { while (n--) u8(w, 0); }
+
+static size_t box(bw_t *w, const char type[4]) {
+    size_t at = w->len;
+    u32(w, 0);
+    put(w, type, 4);
+    return at;
+}
+static size_t fullbox(bw_t *w, const char type[4], uint8_t version, uint32_t flags) {
+    size_t at = box(w, type);
+    u32(w, ((uint32_t)version << 24) | (flags & 0xffffff));
+    return at;
+}
+static void end(bw_t *w, size_t at) {
+    if (w->overflow) return;
+    uint32_t sz = (uint32_t)(w->len - at);
+    w->p[at] = (uint8_t)(sz >> 24); w->p[at + 1] = (uint8_t)(sz >> 16);
+    w->p[at + 2] = (uint8_t)(sz >> 8); w->p[at + 3] = (uint8_t)sz;
+}
+static void matrix(bw_t *w) {
+    static const uint32_t m[9] = { 0x00010000, 0, 0, 0, 0x00010000, 0, 0, 0, 0x40000000 };
+    for (int i = 0; i < 9; i++) u32(w, m[i]);
+}
+
+size_t fmp4_init_segment(uint8_t *out, size_t cap, const h264_params_t *p) {
+    sps_info_t si;
+    if (!p->sps_len || !p->pps_len || sps_parse(p->sps, p->sps_len, &si) != 0) return 0;
+    bw_t w = { out, cap, 0, 0 };
+
+    size_t ftyp = box(&w, "ftyp");
+    put(&w, "isom", 4); u32(&w, 0x200);
+    put(&w, "isomiso6avc1mp41", 16);
+    end(&w, ftyp);
+
+    size_t moov = box(&w, "moov");
+    size_t mvhd = fullbox(&w, "mvhd", 0, 0);
+    u32(&w, 0); u32(&w, 0); u32(&w, 1000); u32(&w, 0);    /* times, timescale, duration */
+    u32(&w, 0x00010000); u16(&w, 0x0100); zeros(&w, 10);   /* rate, volume, reserved */
+    matrix(&w); zeros(&w, 24); u32(&w, 2);                 /* pre_defined, next_track_ID */
+    end(&w, mvhd);
+
+    size_t trak = box(&w, "trak");
+    size_t tkhd = fullbox(&w, "tkhd", 0, 3);               /* enabled | in_movie */
+    u32(&w, 0); u32(&w, 0); u32(&w, 1); u32(&w, 0); u32(&w, 0);
+    zeros(&w, 8); u16(&w, 0); u16(&w, 0); u16(&w, 0); u16(&w, 0);
+    matrix(&w);
+    u32(&w, (uint32_t)si.width << 16); u32(&w, (uint32_t)si.height << 16);
+    end(&w, tkhd);
+
+    size_t mdia = box(&w, "mdia");
+    size_t mdhd = fullbox(&w, "mdhd", 0, 0);
+    u32(&w, 0); u32(&w, 0); u32(&w, FMP4_TIMESCALE); u32(&w, 0);
+    u16(&w, 0x55c4); u16(&w, 0);                           /* language "und" */
+    end(&w, mdhd);
+    size_t hdlr = fullbox(&w, "hdlr", 0, 0);
+    u32(&w, 0); put(&w, "vide", 4); zeros(&w, 12); put(&w, "VideoHandler", 13);
+    end(&w, hdlr);
+
+    size_t minf = box(&w, "minf");
+    size_t vmhd = fullbox(&w, "vmhd", 0, 1);
+    zeros(&w, 8);
+    end(&w, vmhd);
+    size_t dinf = box(&w, "dinf");
+    size_t dref = fullbox(&w, "dref", 0, 0);
+    u32(&w, 1);
+    size_t url = fullbox(&w, "url ", 0, 1);                /* self-contained */
+    end(&w, url);
+    end(&w, dref);
+    end(&w, dinf);
+
+    size_t stbl = box(&w, "stbl");
+    size_t stsd = fullbox(&w, "stsd", 0, 0);
+    u32(&w, 1);
+    size_t avc1 = box(&w, "avc1");
+    zeros(&w, 6); u16(&w, 1);                              /* reserved, data_reference_index */
+    zeros(&w, 16);                                         /* pre_defined, reserved */
+    u16(&w, (uint16_t)si.width); u16(&w, (uint16_t)si.height);
+    u32(&w, 0x00480000); u32(&w, 0x00480000); u32(&w, 0);  /* 72 dpi, reserved */
+    u16(&w, 1); zeros(&w, 32); u16(&w, 0x0018); u16(&w, 0xffff);
+    size_t avcc = box(&w, "avcC");
+    u8(&w, 1); u8(&w, p->sps[1]); u8(&w, p->sps[2]); u8(&w, p->sps[3]);
+    u8(&w, 0xff);                                          /* 4-byte NAL lengths */
+    u8(&w, 0xe1); u16(&w, (uint16_t)p->sps_len); put(&w, p->sps, p->sps_len);
+    u8(&w, 1);    u16(&w, (uint16_t)p->pps_len); put(&w, p->pps, p->pps_len);
+    end(&w, avcc);
+    end(&w, avc1);
+    end(&w, stsd);
+    size_t stts = fullbox(&w, "stts", 0, 0); u32(&w, 0); end(&w, stts);
+    size_t stsc = fullbox(&w, "stsc", 0, 0); u32(&w, 0); end(&w, stsc);
+    size_t stsz = fullbox(&w, "stsz", 0, 0); u32(&w, 0); u32(&w, 0); end(&w, stsz);
+    size_t stco = fullbox(&w, "stco", 0, 0); u32(&w, 0); end(&w, stco);
+    end(&w, stbl);
+    end(&w, minf);
+    end(&w, mdia);
+    end(&w, trak);
+
+    size_t mvex = box(&w, "mvex");
+    size_t trex = fullbox(&w, "trex", 0, 0);
+    u32(&w, 1); u32(&w, 1); u32(&w, 0); u32(&w, 0); u32(&w, 0);
+    end(&w, trex);
+    end(&w, mvex);
+    end(&w, moov);
+
+    return w.overflow ? 0 : w.len;
+}
+
+/* moof = 8 + mfhd 16 + traf(8 + tfhd 16 + tfdt 20 + trun 20 + 12n) ; mdat = 8 + data */
+static size_t moof_size(size_t n) { return 8 + 16 + 8 + 16 + 20 + 20 + 12 * n; }
+
+size_t fmp4_fragment_size(const fmp4_sample_t *s, size_t n) {
+    size_t data = 0;
+    for (size_t i = 0; i < n; i++) data += s[i].len;
+    return moof_size(n) + 8 + data;
+}
+
+size_t fmp4_fragment(uint8_t *out, size_t cap, uint32_t seq, uint64_t base_dts,
+                     const fmp4_sample_t *s, size_t n) {
+    bw_t w = { out, cap, 0, 0 };
+    if (n == 0 || fmp4_fragment_size(s, n) > cap) return 0;
+
+    size_t moof = box(&w, "moof");
+    size_t mfhd = fullbox(&w, "mfhd", 0, 0); u32(&w, seq); end(&w, mfhd);
+    size_t traf = box(&w, "traf");
+    size_t tfhd = fullbox(&w, "tfhd", 0, 0x020000); u32(&w, 1); end(&w, tfhd);   /* default-base-is-moof */
+    size_t tfdt = fullbox(&w, "tfdt", 1, 0); u64(&w, base_dts); end(&w, tfdt);
+    size_t trun = fullbox(&w, "trun", 0, 0x000701);   /* data-offset, duration, size, flags */
+    u32(&w, (uint32_t)n);
+    u32(&w, (uint32_t)(moof_size(n) + 8));            /* first sample right after the mdat header */
+    for (size_t i = 0; i < n; i++) {
+        u32(&w, s[i].duration);
+        u32(&w, (uint32_t)s[i].len);
+        u32(&w, s[i].key ? 0x02000000u : 0x01010000u);   /* sync / non-sync, depends-on */
+    }
+    end(&w, trun);
+    end(&w, traf);
+    end(&w, moof);
+
+    size_t mdat = box(&w, "mdat");
+    for (size_t i = 0; i < n; i++) put(&w, s[i].data, s[i].len);
+    end(&w, mdat);
+    return w.overflow ? 0 : w.len;
+}
+
+uint32_t fmp4_ts_delta(uint32_t prev_ts, uint32_t ts) {
+    uint32_t d = ts - prev_ts;
+    if (d == 0 || d > 10u * FMP4_TIMESCALE) return FMP4_DEFAULT_DURATION;
+    return d;
+}

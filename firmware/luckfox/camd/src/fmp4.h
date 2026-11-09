@@ -1,0 +1,34 @@
+/* Fragmented MP4 (ISO BMFF) writer for one H.264 video track, timescale 90 kHz.
+ *
+ * Pure functions: callers own the buffers, sequence numbers and decode times.
+ * Keeping seq and base_dts continuous across files is what lets parts of one
+ * recording session be joined by simple concatenation (spec §5.3). */
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+
+#include "rtp_h264.h"
+
+#define FMP4_TIMESCALE 90000u
+#define FMP4_DEFAULT_DURATION 3000u   /* 30 fps, used when a duration is unknown */
+
+typedef struct {
+    const uint8_t *data;   /* AVCC sample (length-prefixed NALs) */
+    size_t len;
+    uint32_t duration;     /* 90 kHz ticks */
+    int key;
+} fmp4_sample_t;
+
+/* ftyp + moov. Returns bytes written, 0 if SPS/PPS missing or unparseable or cap too small. */
+size_t fmp4_init_segment(uint8_t *out, size_t cap, const h264_params_t *p);
+
+/* Exact size fmp4_fragment() will need. */
+size_t fmp4_fragment_size(const fmp4_sample_t *s, size_t n);
+
+/* moof + mdat for n samples starting at base_dts. Returns bytes written, 0 if cap too small. */
+size_t fmp4_fragment(uint8_t *out, size_t cap, uint32_t seq, uint64_t base_dts,
+                     const fmp4_sample_t *s, size_t n);
+
+/* Duration between two 32-bit RTP timestamps. Falls back to FMP4_DEFAULT_DURATION when
+ * the step is zero, backwards, or longer than 10 s (stream restart). */
+uint32_t fmp4_ts_delta(uint32_t prev_ts, uint32_t ts);
