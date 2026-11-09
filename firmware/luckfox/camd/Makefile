@@ -1,0 +1,46 @@
+# camd: Luckfox Pico Mini A camera daemon.
+#   make test   build + run host unit tests (ASan/UBSan)
+#   make host   build camd for this PC (runs against the board's RTSP)
+#   make arm    static ARMv7 hard-float binary for the board
+#   make arm-smoke  toolchain check binary (run it on the board)
+
+BUILD   := build
+CFLAGS_COMMON := -std=c11 -D_GNU_SOURCE -Wall -Wextra -Werror -Isrc -I$(BUILD)
+HOST_CC := cc
+HOST_CFLAGS := $(CFLAGS_COMMON) -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer
+ARM_CC  := arm-linux-gnueabihf-gcc
+ARM_CFLAGS := $(CFLAGS_COMMON) -O2 -static -march=armv7-a -mfpu=neon-vfpv4 -mfloat-abi=hard
+
+LIB_SRC := $(filter-out src/main.c,$(wildcard src/*.c))
+TESTS   := $(patsubst test/%.c,$(BUILD)/%,$(wildcard test/test_*.c))
+TEST_HELPERS := test/annexb.c
+
+.PHONY: all test host arm arm-smoke clean
+all: test
+
+$(BUILD):
+	mkdir -p $(BUILD)
+
+$(BUILD)/web_assets.c: tools/embed.py $(wildcard web/index.html) | $(BUILD)
+	python3 tools/embed.py web/index.html web_index_html $@
+
+$(BUILD)/test_%: test/test_%.c $(LIB_SRC) $(TEST_HELPERS) $(wildcard src/*.h) test/test.h | $(BUILD)
+	$(HOST_CC) $(HOST_CFLAGS) -Itest -o $@ $< $(LIB_SRC) $(TEST_HELPERS)
+
+test: $(TESTS)
+	@set -e; for t in $(TESTS); do echo "== $$t"; ./$$t; done
+
+host: $(BUILD)/camd
+$(BUILD)/camd: src/main.c $(LIB_SRC) $(BUILD)/web_assets.c $(wildcard src/*.h)
+	$(HOST_CC) $(HOST_CFLAGS) -o $@ src/main.c $(LIB_SRC) $(BUILD)/web_assets.c
+
+arm: $(BUILD)/camd-arm
+$(BUILD)/camd-arm: src/main.c $(LIB_SRC) $(BUILD)/web_assets.c $(wildcard src/*.h)
+	$(ARM_CC) $(ARM_CFLAGS) -o $@ src/main.c $(LIB_SRC) $(BUILD)/web_assets.c
+
+arm-smoke: $(BUILD)/arm_smoke
+$(BUILD)/arm_smoke: tools/arm_smoke.c | $(BUILD)
+	$(ARM_CC) $(ARM_CFLAGS) -o $@ $<
+
+clean:
+	rm -rf $(BUILD)
