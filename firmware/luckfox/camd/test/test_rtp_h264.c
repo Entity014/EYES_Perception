@@ -196,7 +196,49 @@ static void rejects_garbage(void) {
     rtp_h264_free(&r);
 }
 
+static void rejects_malformed_headers(void) {
+    rtp_h264_t r; sink_t s = { 0 };
+    rtp_h264_init(&r, on_au, &s);
+    /* CC=15 with P=1: the 60-byte CSRC list is longer than the 12-byte packet */
+    uint8_t cc_overrun[12] = { 0xaf, 96, 0, 1, 0, 0, 0, 0, 1, 2, 3, 0xff };
+    CHECK_EQ(rtp_h264_push(&r, cc_overrun, sizeof cc_overrun), -1);
+    /* X=1, extension length 16 words runs past the end */
+    uint8_t ext_overrun[17] = { 0x90, 96, 0, 1, 0, 0, 0, 0, 1, 2, 3, 4, 0xbe, 0xde, 0x00, 0x10, 0x41 };
+    CHECK_EQ(rtp_h264_push(&r, ext_overrun, sizeof ext_overrun), -1);
+    /* padding count 0 and padding count larger than the payload */
+    uint8_t pad_zero[14] = { 0xa0, 96, 0, 1, 0, 0, 0, 0, 1, 2, 3, 4, 0x41, 0x00 };
+    CHECK_EQ(rtp_h264_push(&r, pad_zero, sizeof pad_zero), -1);
+    uint8_t pad_big[14] = { 0xa0, 96, 0, 1, 0, 0, 0, 0, 1, 2, 3, 4, 0x41, 0x05 };
+    CHECK_EQ(rtp_h264_push(&r, pad_big, sizeof pad_big), -1);
+    /* a valid padded packet: last 2 bytes are padding */
+    uint8_t pad_ok[16] = { 0xa0, 0x80 | 96, 0, 1, 0, 0, 0, 0, 1, 2, 3, 4, 0x41, 0x9a, 0x00, 0x02 };
+    CHECK_EQ(rtp_h264_push(&r, pad_ok, sizeof pad_ok), 0);
+    rtp_h264_free(&r);
+}
+
+static void orphaned_fu_a_is_dropped(void) {
+    rtp_h264_t r; sink_t s = { 0 };
+    rtp_h264_init(&r, on_au, &s);
+    const uint8_t sps[] = { 0x67, 0x42, 0x00, 0x1e }, pps[] = { 0x68, 0xce, 0x3c, 0x80 };
+    rtp_h264_set_param(&r, sps, sizeof sps);
+    rtp_h264_set_param(&r, pps, sizeof pps);
+    /* IDR (single NAL, marker): emitted, so the decoder is synced */
+    uint8_t idr[] = { 0x80, 0xe0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0x65, 0x88, 0x84 };
+    CHECK_EQ(rtp_h264_push(&r, idr, sizeof idr), 0);
+    CHECK_EQ(s.count, 1);
+    /* FU-A start of type 1 (no end), then a second FU-A start+end of type 1 with no sequence gap */
+    uint8_t fu_start_a[] = { 0x80, 0x60, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0, 0x7c, 0x81, 0xaa };
+    uint8_t fu_start_end_b[] = { 0x80, 0x60, 0, 2, 0, 0, 0, 2, 0, 0, 0, 0, 0x7c, 0xc1, 0xbb };
+    uint8_t single_c[] = { 0x80, 0xe0, 0, 3, 0, 0, 0, 2, 0, 0, 0, 0, 0x41, 0x9a };   /* marker: flush */
+    CHECK_EQ(rtp_h264_push(&r, fu_start_a, sizeof fu_start_a), 0);
+    CHECK_EQ(rtp_h264_push(&r, fu_start_end_b, sizeof fu_start_end_b), 0);
+    CHECK_EQ(rtp_h264_push(&r, single_c, sizeof single_c), 0);
+    CHECK_EQ(s.count, 1);                         /* the orphaned AU is dropped, not emitted */
+    rtp_h264_free(&r);
+}
+
 TEST_MAIN(load_fixture(); RUN(recovers_every_frame); RUN(loss_drops_until_next_idr);
           RUN(flushes_on_timestamp_change_without_marker); RUN(waits_for_idr_when_joining_mid_gop);
-          RUN(restart_resyncs_without_counting_loss); RUN(rejects_garbage);
+          RUN(restart_resyncs_without_counting_loss); RUN(rejects_malformed_headers);
+          RUN(orphaned_fu_a_is_dropped); RUN(rejects_garbage);
           for (size_t i = 0; i < nframes; i++) free(frames[i].avcc); annexb_free(&fx))

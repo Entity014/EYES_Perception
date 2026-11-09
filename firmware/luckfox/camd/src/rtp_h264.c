@@ -18,6 +18,7 @@ void rtp_h264_free(rtp_h264_t *r) {
 }
 
 void rtp_h264_set_param(rtp_h264_t *r, const uint8_t *nal, size_t len) {
+    if (len == 0) return;
     int type = nal[0] & 0x1f;
     if (type == 7 && len <= sizeof r->params.sps) {
         if (len != r->params.sps_len || memcmp(r->params.sps, nal, len) != 0) {
@@ -89,10 +90,12 @@ int rtp_h264_push(rtp_h264_t *r, const uint8_t *pkt, size_t len) {
         if (len < hdr + 4) return -1;
         hdr += 4 + (size_t)((pkt[hdr + 2] << 8) | pkt[hdr + 3]) * 4;
     }
+    if (hdr >= len) return -1;                 /* CSRC list / extension ran past the end */
     size_t end = len;
     if (pkt[0] & 0x20) {                       /* padding */
-        if (pkt[len - 1] > len - hdr) return -1;
-        end -= pkt[len - 1];
+        uint8_t pad = pkt[len - 1];
+        if (pad == 0 || pad > len - hdr) return -1;
+        end -= pad;
     }
     if (hdr >= end) return -1;
 
@@ -136,6 +139,10 @@ int rtp_h264_push(rtp_h264_t *r, const uint8_t *pkt, size_t len) {
         int start = p[1] >> 7, stop = (p[1] >> 6) & 1;
         uint8_t nal_hdr = (uint8_t)((p[0] & 0xe0) | (p[1] & 0x1f));
         if (start) {
+            if (r->in_fu) {                    /* previous fragment never ended: discard its bytes */
+                r->len = r->fu_start;
+                r->au_broken = 1;
+            }
             if (r->len + 5 > RTP_H264_AU_MAX) { r->au_broken = 1; return 0; }
             r->fu_start = r->len;
             r->buf[r->len + 4] = nal_hdr;
