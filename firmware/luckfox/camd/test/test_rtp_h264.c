@@ -237,8 +237,77 @@ static void orphaned_fu_a_is_dropped(void) {
     rtp_h264_free(&r);
 }
 
+/* Build one RTP packet with the given payload into b; returns its length. */
+static size_t mk_pkt(uint8_t *b, uint16_t seq, uint32_t ts, int marker, const uint8_t *pl, size_t n) {
+    b[0] = 0x80; b[1] = (uint8_t)((marker << 7) | 96);
+    b[2] = (uint8_t)(seq >> 8); b[3] = (uint8_t)seq;
+    b[4] = (uint8_t)(ts >> 24); b[5] = (uint8_t)(ts >> 16); b[6] = (uint8_t)(ts >> 8); b[7] = (uint8_t)ts;
+    memset(b + 8, 0, 4);
+    memcpy(b + 12, pl, n);
+    return 12 + n;
+}
+
+static void broken_frame_drops_until_next_idr(void) {
+    static uint8_t b[1500];
+    static const uint8_t idr[] = { 0x65, 0x88, 0x84 }, p_nal[] = { 0x41, 0x9a };
+    const uint8_t sps[] = { 0x67, 0x42, 0x00, 0x1e }, pps[] = { 0x68, 0xce, 0x3c, 0x80 };
+    for (int kind = 0; kind < 4; kind++) {
+        rtp_h264_t r; sink_t s = { 0 };
+        rtp_h264_init(&r, on_au, &s);
+        rtp_h264_set_param(&r, sps, sizeof sps);
+        rtp_h264_set_param(&r, pps, sizeof pps);
+        uint16_t seq = 0;
+        uint32_t ts = 0;
+        CHECK_EQ(rtp_h264_push(&r, b, mk_pkt(b, seq++, ts, 1, idr, sizeof idr)), 0);
+        ts += 3000;
+        CHECK_EQ(rtp_h264_push(&r, b, mk_pkt(b, seq++, ts, 1, p_nal, sizeof p_nal)), 0);
+        CHECK_EQ(s.count, 2);
+        ts += 3000;
+        /* a broken P-frame, no sequence gap */
+        if (kind == 0) {                            /* orphaned FU-A middle */
+            uint8_t fu[] = { 0x7c, 0x01, 0xaa };
+            CHECK_EQ(rtp_h264_push(&r, b, mk_pkt(b, seq++, ts, 0, fu, sizeof fu)), 0);
+            CHECK_EQ(rtp_h264_push(&r, b, mk_pkt(b, seq++, ts, 1, p_nal, sizeof p_nal)), 0);
+        } else if (kind == 1) {                     /* access unit overflow */
+            static uint8_t fu[1202];
+            memset(fu, 0x55, sizeof fu);
+            fu[0] = 0x7c; fu[1] = 0x81;
+            CHECK_EQ(rtp_h264_push(&r, b, mk_pkt(b, seq++, ts, 0, fu, sizeof fu)), 0);
+            fu[1] = 0x01;
+            for (size_t i = 0; i < RTP_H264_AU_MAX / 1200 + 2; i++)
+                rtp_h264_push(&r, b, mk_pkt(b, seq++, ts, 0, fu, sizeof fu));
+            fu[1] = 0x41;
+            rtp_h264_push(&r, b, mk_pkt(b, seq++, ts, 1, fu, sizeof fu));
+        } else if (kind == 2) {                     /* STAP-A: one good NAL, then a bad size */
+            uint8_t stap[] = { 24, 0, 2, 0x41, 0x9a, 0x00, 0x20, 0x41 };
+            CHECK_EQ(rtp_h264_push(&r, b, mk_pkt(b, seq++, ts, 0, stap, sizeof stap)), -1);
+            CHECK_EQ(rtp_h264_push(&r, b, mk_pkt(b, seq++, ts, 1, p_nal, sizeof p_nal)), 0);
+        } else {                                    /* unsupported NAL type (STAP-B) mid-frame */
+            uint8_t stapb[] = { 25, 0, 0, 0, 2, 0x41, 0x9a };
+            CHECK_EQ(rtp_h264_push(&r, b, mk_pkt(b, seq++, ts, 0, p_nal, sizeof p_nal)), 0);
+            CHECK_EQ(rtp_h264_push(&r, b, mk_pkt(b, seq++, ts, 1, stapb, sizeof stapb)), -1);
+            CHECK_EQ(rtp_h264_push(&r, b, mk_pkt(b, seq++, ts + 1, 1, p_nal, sizeof p_nal)), 0);
+            ts += 1;
+        }
+        CHECK_EQ(s.count, 2);                       /* broken frame dropped */
+        for (int i = 0; i < 3; i++) {               /* later P-frames reference it: dropped too */
+            ts += 3000;
+            CHECK_EQ(rtp_h264_push(&r, b, mk_pkt(b, seq++, ts, 1, p_nal, sizeof p_nal)), 0);
+        }
+        if (s.count != 2) fprintf(stderr, "    kind %d: %zu frames emitted\n", kind, s.count);
+        CHECK_EQ(s.count, 2);
+        CHECK_EQ(r.lost_packets, 0);
+        ts += 3000;
+        CHECK_EQ(rtp_h264_push(&r, b, mk_pkt(b, seq++, ts, 1, idr, sizeof idr)), 0);
+        ts += 3000;
+        CHECK_EQ(rtp_h264_push(&r, b, mk_pkt(b, seq++, ts, 1, p_nal, sizeof p_nal)), 0);
+        CHECK_EQ(s.count, 4);                       /* resumes at the next IDR */
+        rtp_h264_free(&r);
+    }
+}
+
 TEST_MAIN(load_fixture(); RUN(recovers_every_frame); RUN(loss_drops_until_next_idr);
           RUN(flushes_on_timestamp_change_without_marker); RUN(waits_for_idr_when_joining_mid_gop);
           RUN(restart_resyncs_without_counting_loss); RUN(rejects_malformed_headers);
-          RUN(orphaned_fu_a_is_dropped); RUN(rejects_garbage);
+          RUN(orphaned_fu_a_is_dropped); RUN(rejects_garbage); RUN(broken_frame_drops_until_next_idr);
           for (size_t i = 0; i < nframes; i++) free(frames[i].avcc); annexb_free(&fx))

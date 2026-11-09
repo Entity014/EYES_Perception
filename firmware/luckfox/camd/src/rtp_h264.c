@@ -51,6 +51,7 @@ void rtp_h264_restart(rtp_h264_t *r) {
 
 static void flush_au(rtp_h264_t *r) {
     if (r->in_fu) r->au_broken = 1;   /* a fragmented NAL never got its end */
+    if (r->au_broken) r->drop_until_idr = 1;   /* later P-frames reference the broken frame */
     if (r->len > 0 && !r->au_broken) {
         if (r->drop_until_idr && r->key && r->params.sps_len && r->params.pps_len)
             r->drop_until_idr = 0;
@@ -130,12 +131,12 @@ int rtp_h264_push(rtp_h264_t *r, const uint8_t *pkt, size_t len) {
         while (i + 2 <= n) {
             size_t sz = (size_t)((p[i] << 8) | p[i + 1]);
             i += 2;
-            if (sz == 0 || i + sz > n) return -1;
+            if (sz == 0 || i + sz > n) { r->au_broken = 1; return -1; }
             add_nal(r, p + i, sz);
             i += sz;
         }
     } else if (type == 28) {                   /* FU-A */
-        if (n < 2) return -1;
+        if (n < 2) { r->au_broken = 1; return -1; }
         int start = p[1] >> 7, stop = (p[1] >> 6) & 1;
         uint8_t nal_hdr = (uint8_t)((p[0] & 0xe0) | (p[1] & 0x1f));
         if (start) {
@@ -169,6 +170,7 @@ int rtp_h264_push(rtp_h264_t *r, const uint8_t *pkt, size_t len) {
             }
         }
     } else {
+        r->au_broken = 1;                      /* this frame's data is lost */
         return -1;                             /* STAP-B, MTAP, FU-B: not used by rkipc */
     }
 
