@@ -805,8 +805,10 @@ dialog .btn.solid-danger { background: var(--tally); color: var(--tally-ink); bo
     busy = true;
     renderStatus();
     const stopping = st.recording || st.armed;
-    const r = await api('POST', stopping ? '/api/record/stop' : '/api/record/start');
-    busy = false;
+    let r;
+    try { r = await api('POST', stopping ? '/api/record/stop' : '/api/record/start'); }
+    catch { r = { ok: false, data: null }; }
+    finally { busy = false; }
     if (r.ok) { st = r.data; stAt = Date.now(); toast(stopping ? 'Recording stopped. It is at the top of Recordings.' : 'Recording started'); }
     else toast(r.data && r.data.error === 'no_stream' ? 'No picture from the camera, so nothing to record'
               : STOP_TEXT[r.data && r.data.error] || 'Could not start recording');
@@ -927,7 +929,9 @@ dialog .btn.solid-danger { background: var(--tally); color: var(--tally-ink); bo
       const go = d.returnValue === 'delete';
       d.returnValue = '';
       if (!go) return;
-      const r = await api('DELETE', part ? `/api/sessions/${ss.id}/${partName(n)}` : `/api/sessions/${ss.id}`);
+      let r;
+      try { r = await api('DELETE', part ? `/api/sessions/${ss.id}/${partName(n)}` : `/api/sessions/${ss.id}`); }
+      catch { r = { ok: false }; }
       toast(r.ok ? (part ? 'Part deleted' : 'Recording deleted') : 'Could not delete: it may be recording');
       loadSessions();
       pollStatus();

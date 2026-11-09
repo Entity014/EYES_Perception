@@ -4539,7 +4539,7 @@ Expected: all 13 suites 0 failed. `build/camd` and `build/camd-arm` link with no
 mkdir -p build/rec-e2e && rm -rf build/rec-e2e/*
 python3 tools/fake_camera.py --port 8554 test/fixtures/testsrc_640x360_30fps_4s.h264 > build/fake.log 2>&1 & FC=$!
 ./build/camd -c /dev/null rtsp_url=rtsp://127.0.0.1:8554/live/0 http_port=8091 web_dir=web \
-    rec_dir=$PWD/build/rec-e2e segment_sec=10 > build/camd.log 2>&1 & CD=$!
+    "rec_dir=$PWD/build/rec-e2e" segment_sec=10 > build/camd.log 2>&1 & CD=$!
 timeout 20 bash -c 'until curl -s localhost:8091/api/status | grep -q "rtsp_connected\":true"; do sleep 0.3; done'
 google-chrome --headless=new --disable-gpu --autoplay-policy=no-user-gesture-required --window-size=1440,900 \
     --remote-debugging-port=9340 --user-data-dir=build/chrome-e2e http://127.0.0.1:8091/ > build/chrome.log 2>&1 & CH=$!
