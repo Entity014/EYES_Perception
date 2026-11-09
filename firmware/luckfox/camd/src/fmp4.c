@@ -208,8 +208,14 @@ static uint64_t moof_duration(const uint8_t *p, size_t n) {
                     if (fl & 0x004) o += 4;
                     size_t per = (size_t)(((fl & 0x100) != 0) + ((fl & 0x200) != 0) + ((fl & 0x400) != 0) +
                                           ((fl & 0x800) != 0)) * 4;
-                    for (uint32_t k = 0; k < count && o + per <= bl; k++, o += per)
-                        total += (fl & 0x100) ? rd32(b + o) : default_dur;
+                    if (per == 0) {                     /* no per-sample fields: every sample has default_dur */
+                        if (count <= 1000000u) total += (uint64_t)default_dur * count;
+                    } else {
+                        uint64_t fit = o <= bl ? (bl - o) / per : 0;   /* samples the box can hold */
+                        if (count > fit) count = (uint32_t)fit;
+                        for (uint32_t k = 0; k < count; k++, o += per)
+                            total += (fl & 0x100) ? rd32(b + o) : default_dur;
+                    }
                 }
                 j += bs;
             }
@@ -233,22 +239,23 @@ int fmp4_probe_file(const char *path, uint64_t *init_len, uint64_t *duration) {
         uint64_t bs = rd32(h), hl = 8;
         if (bs == 1) { if (size - pos < 16) break; bs = ((uint64_t)rd32(h + 8) << 32) | rd32(h + 12); hl = 16; }
         else if (bs == 0) bs = size - pos;
-        if (bs < hl) break;
+        /* pos < size here, so size - pos cannot wrap; bs is file-controlled and may not. */
+        if (bs < hl || bs > size - pos) break;          /* header lies, or the box runs past EOF */
         if (seen < 2) {
             if (memcmp(h + 4, seen == 0 ? "ftyp" : "moov", 4) != 0) break;
-            if (pos + bs > size) break;
             if (++seen == 2) { *init_len = pos + bs; ok = 0; if (!duration) break; }
         } else if (!memcmp(h + 4, "moof", 4)) {
-            if (bs > 1u << 20 || pos + bs > size) break;
-            moof = realloc(moof, (size_t)bs);
-            if (!moof || pread(fd, moof, (size_t)bs, (off_t)pos) != (ssize_t)bs) break;
+            if (bs > 1u << 20) break;
+            uint8_t *nb = realloc(moof, (size_t)bs);
+            if (!nb) break;
+            moof = nb;
+            if (pread(fd, moof, (size_t)bs, (off_t)pos) != (ssize_t)bs) break;
             pending = moof_duration(moof + hl, (size_t)(bs - hl));
         } else if (!memcmp(h + 4, "mdat", 4)) {
-            if (pos + bs > size) break;                 /* cut short: not playable */
-            total += pending;
+            total += pending;                           /* bs already checked: the mdat is complete */
             pending = 0;
         }
-        pos += bs;
+        pos += bs;                                      /* cannot wrap: bs <= size - pos */
     }
     free(moof);
     close(fd);

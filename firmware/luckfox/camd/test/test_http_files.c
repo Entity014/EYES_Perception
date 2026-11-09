@@ -93,6 +93,8 @@ static void on_request(void *ctx, http_server_t *s, http_conn_t *c, const http_r
         extent_t e = { "", 0, BIG };
         snprintf(e.path, sizeof e.path, "%s", path_big);
         http_respond_extents(c, 200, "application/octet-stream", NULL, &e, 1, BIG);
+    } else if (!strcmp(r->path, "/emptyext")) {
+        http_respond_extents(c, 200, "application/octet-stream", NULL, NULL, 0, 10);
     } else if (!strcmp(r->path, "/missing")) {
         extent_t e = { "/nonexistent/file", 0, 100 };
         http_respond_extents(c, 200, "application/octet-stream", NULL, &e, 1, 100);
@@ -221,6 +223,22 @@ static void missing_file_aborts_connection(void) {
     http_server_free(&s);
 }
 
+static void extents_without_files_close_the_connection(void) {
+    http_server_t s;
+    http_server_init(&s, "127.0.0.1", 0, on_request, NULL, on_close, NULL);
+    int fd = client(http_server_port(&s));
+    const char req[] = "GET /emptyext HTTP/1.1\r\n\r\n";
+    send(fd, req, sizeof req - 1, 0);
+    uint8_t buf[1024];
+    int closed;
+    size_t n = read_all(&s, fd, buf, sizeof buf, &closed);
+    CHECK(closed);                                      /* no bytes promised, so none sent: close */
+    CHECK(memmem(buf, n, "HTTP/1.1 200", 12) == NULL);
+    close(fd);
+    http_server_free(&s);
+}
+
 TEST_MAIN(setup(); RUN(parses_ranges); RUN(slices_extents); RUN(rejects_chunked_requests);
           RUN(serves_extents_with_ranges); RUN(streams_big_file_without_buffering_it);
-          RUN(missing_file_aborts_connection); teardown())
+          RUN(missing_file_aborts_connection);
+          RUN(extents_without_files_close_the_connection); teardown())

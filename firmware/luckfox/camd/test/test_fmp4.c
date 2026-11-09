@@ -1,6 +1,7 @@
 #include "test.h"
 #include "annexb.h"
 #include "fmp4.h"
+#include <unistd.h>
 
 #define FIXTURE "test/fixtures/testsrc_640x360_30fps_4s.h264"
 
@@ -157,6 +158,62 @@ static void probes_init_length_and_playable_duration(void) {
     free(buf);
 }
 
+/* Big-endian helpers for hand-built boxes. */
+static void be32_put(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v;
+}
+static size_t box_hdr(uint8_t *p, uint32_t size, const char type[4]) {
+    be32_put(p, size);
+    memcpy(p + 4, type, 4);
+    return 8;
+}
+
+static void probe_survives_hostile_boxes(void) {
+    alarm(5);                                           /* a hang fails the suite instead of stalling it */
+    size_t cap = fx.size + 4096;
+    uint8_t *buf = malloc(cap);
+    size_t init = fmp4_init_segment(buf, cap, &params);
+    CHECK(init > 0);
+    uint64_t il = 0, dur = 99;
+
+    /* 64-bit largesize far past the end of the file */
+    size_t n = init;
+    n += box_hdr(buf + n, 1, "mdat");
+    memset(buf + n, 0xff, 8); buf[n + 7] = 0xf0; n += 8;    /* largesize 0xFFFFFFFFFFFFFFF0 */
+    save("build/fmp4_hostile1.mp4", buf, n);
+    CHECK_EQ(fmp4_probe_file("build/fmp4_hostile1.mp4", &il, &dur), 0);
+    CHECK_EQ(dur, 0);
+    CHECK_EQ(il, init);
+
+    /* largesize that wraps pos + bs back to 0: an unchecked parser re-reads the file forever */
+    n = init;
+    n += box_hdr(buf + n, 1, "mdat");
+    uint64_t wrap = (uint64_t)0 - (uint64_t)init;           /* pos + wrap == 0 (mod 2^64) */
+    for (int i = 0; i < 8; i++) buf[n + i] = (uint8_t)(wrap >> (56 - 8 * i));
+    n += 8;
+    save("build/fmp4_hostile3.mp4", buf, n);
+    dur = 99;
+    CHECK_EQ(fmp4_probe_file("build/fmp4_hostile3.mp4", &il, &dur), 0);
+    CHECK_EQ(dur, 0);
+
+    /* trun with no per-sample fields and 4e9 claimed samples, then a complete mdat */
+    n = init;
+    n += box_hdr(buf + n, 32, "moof");
+    n += box_hdr(buf + n, 24, "traf");
+    n += box_hdr(buf + n, 16, "trun");
+    memset(buf + n, 0, 4); n += 4;                          /* version 0, flags 0 */
+    be32_put(buf + n, 0xffffffffu); n += 4;                 /* sample_count */
+    n += box_hdr(buf + n, 12, "mdat");
+    memcpy(buf + n, "abcd", 4); n += 4;
+    save("build/fmp4_hostile2.mp4", buf, n);
+    dur = 99;
+    CHECK_EQ(fmp4_probe_file("build/fmp4_hostile2.mp4", &il, &dur), 0);
+    CHECK_EQ(dur, 0);
+
+    alarm(0);
+    free(buf);
+}
+
 static void fragment_size_is_exact(void) {
     size_t need = fmp4_fragment_size(samples, 30);
     uint8_t *buf = malloc(need);
@@ -174,6 +231,6 @@ static void ts_delta_handles_wrap_and_jumps(void) {
 }
 
 TEST_MAIN(load(); RUN(init_segment_rejects_missing_params); RUN(single_file_plays);
-          RUN(parts_concatenate_into_one_stream); RUN(probes_init_length_and_playable_duration);
+          RUN(parts_concatenate_into_one_stream); RUN(probes_init_length_and_playable_duration); RUN(probe_survives_hostile_boxes);
           RUN(fragment_size_is_exact); RUN(ts_delta_handles_wrap_and_jumps);
           for (size_t i = 0; i < nsamples; i++) free(sample_buf[i]); annexb_free(&fx))

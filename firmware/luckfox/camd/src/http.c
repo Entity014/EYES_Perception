@@ -226,6 +226,7 @@ void http_respond(http_conn_t *c, int status, const char *content_type, const vo
 
 void http_respond_extents(http_conn_t *c, int status, const char *content_type, const char *extra_headers,
                           const extent_t *ext, size_t n, uint64_t total) {
+    if (n == 0 && total > 0) { c->closing = 1; return; }   /* caller bug: the header would promise unsent bytes */
     if (queue_head(c, status, content_type, extra_headers, total) != 0) { c->closing = 1; return; }
     if (n > 0 && total > 0) {
         c->ext = malloc(n * sizeof *ext);

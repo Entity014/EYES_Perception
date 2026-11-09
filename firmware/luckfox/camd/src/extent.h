@@ -1,5 +1,6 @@
 /* A byte range of a file. A response body or a joined recording is a list of these. */
 #pragma once
+#include <stddef.h>
 #include <stdint.h>
 
 #define EXTENT_PATH_MAX 192
