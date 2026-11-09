@@ -1,0 +1,194 @@
+/* camd: pulls H.264 from rkipc over RTSP and serves the web UI + live view.
+ *
+ * usage: camd [-c /userdata/camd.conf] [key=value ...]
+ * Command-line key=value pairs override the config file (see config.h). */
+#include <errno.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include "config.h"
+#include "http.h"
+#include "live_hub.h"
+#include "rtp_h264.h"
+#include "rtsp_client.h"
+#include "web_assets.h"
+#include "ws.h"
+
+typedef struct {
+    cfg_t cfg;
+    rtsp_client_t rtsp;
+    rtp_h264_t rtp;
+    live_hub_t hub;
+    http_server_t http;
+    uint32_t rtsp_gen;
+    /* stream statistics over the last second */
+    uint64_t win_start_ms, last_log_ms;
+    uint32_t win_frames;
+    uint64_t win_bytes;
+    double fps, kbps;
+} app_t;
+
+static app_t app;   /* static: rtsp_client_t holds a 128 KiB buffer */
+static volatile sig_atomic_t stop_requested;
+
+static uint64_t now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+}
+
+static void on_signal(int sig) { (void)sig; stop_requested = 1; }
+
+/* ---- media path ---- */
+
+static void on_au(void *ctx, const au_t *au) {
+    app_t *a = ctx;
+    a->win_frames++;
+    a->win_bytes += au->len;
+    hub_on_au(&a->hub, au, &a->rtp.params);
+}
+
+static void on_rtp(void *ctx, const uint8_t *pkt, size_t len) {
+    app_t *a = ctx;
+    if (a->rtsp.generation != a->rtsp_gen) {           /* new RTSP session */
+        a->rtsp_gen = a->rtsp.generation;
+        rtp_h264_restart(&a->rtp);
+        hub_reset_stream(&a->hub);
+    }
+    rtp_h264_push(&a->rtp, pkt, len);
+}
+
+static void on_param(void *ctx, const uint8_t *nal, size_t len) {
+    rtp_h264_set_param(&((app_t *)ctx)->rtp, nal, len);
+}
+
+static int hub_send(void *conn, int binary, const void *data, size_t len) {
+    return http_ws_send(conn, binary ? WS_BINARY : WS_TEXT, data, len);
+}
+static size_t hub_backlog(void *conn) { return http_conn_backlog(conn); }
+
+/* ---- HTTP ---- */
+
+static void serve_index(app_t *a, http_conn_t *c) {
+    if (!a->cfg.web_dir[0]) {
+        http_respond(c, 200, "text/html; charset=utf-8", web_index_html, web_index_html_len);
+        return;
+    }
+    char path[300];
+    snprintf(path, sizeof path, "%s/index.html", a->cfg.web_dir);
+    FILE *f = fopen(path, "rb");
+    if (!f) { http_respond(c, 404, "text/plain", "index.html not found\n", 21); return; }
+    static char buf[256 * 1024];
+    size_t n = fread(buf, 1, sizeof buf, f);
+    fclose(f);
+    http_respond(c, 200, "text/html; charset=utf-8", buf, n);
+}
+
+static void serve_status(app_t *a, http_conn_t *c) {
+    char json[256];
+    int n = snprintf(json, sizeof json,
+                     "{\"rtsp_connected\":%s,\"fps\":%.1f,\"bitrate_kbps\":%.0f,\"live_clients\":%d,"
+                     "\"lost_packets\":%llu}",
+                     a->rtsp.state == RTSP_PLAYING ? "true" : "false", a->fps, a->kbps, hub_count(&a->hub),
+                     (unsigned long long)a->rtp.lost_packets);
+    http_respond(c, 200, "application/json", json, (size_t)n);
+}
+
+static void on_request(void *ctx, http_server_t *s, http_conn_t *c, const http_req_t *r) {
+    (void)s;
+    app_t *a = ctx;
+    int get = strcmp(r->method, "GET") == 0;
+    if (get && strcmp(r->path, "/") == 0) {
+        serve_index(a, c);
+    } else if (get && strcmp(r->path, "/api/status") == 0) {
+        serve_status(a, c);
+    } else if (get && strcmp(r->path, "/live") == 0) {
+        if (hub_count(&a->hub) >= HUB_MAX_CLIENTS) { http_respond(c, 503, "text/plain", "too many viewers\n", 17); return; }
+        if (http_ws_accept(c, r) != 0) { http_respond(c, 400, "text/plain", "websocket only\n", 15); return; }
+        hub_add(&a->hub, c);
+    } else {
+        http_respond(c, 404, "text/plain", "not found\n", 10);
+    }
+}
+
+static void on_close(void *ctx, http_conn_t *c) { hub_remove(&((app_t *)ctx)->hub, c); }
+
+/* ---- main ---- */
+
+static void update_stats(app_t *a, uint64_t now) {
+    if (now - a->win_start_ms < 1000) return;
+    double secs = (double)(now - a->win_start_ms) / 1000.0;
+    a->fps = a->win_frames / secs;
+    a->kbps = (double)a->win_bytes * 8.0 / 1000.0 / secs;
+    a->win_frames = 0;
+    a->win_bytes = 0;
+    a->win_start_ms = now;
+    if (now - a->last_log_ms >= 10000) {
+        a->last_log_ms = now;
+        fprintf(stderr, "camd: rtsp=%s fps=%.1f kbps=%.0f viewers=%d lost=%llu dropped=%llu\n",
+                a->rtsp.state == RTSP_PLAYING ? "playing" : "down", a->fps, a->kbps, hub_count(&a->hub),
+                (unsigned long long)a->rtp.lost_packets, (unsigned long long)a->rtp.dropped_aus);
+    }
+}
+
+int main(int argc, char **argv) {
+    app_t *a = &app;
+    cfg_defaults(&a->cfg);
+    const char *conf = "/userdata/camd.conf";
+    for (int i = 1; i < argc; i++)
+        if (!strcmp(argv[i], "-c") && i + 1 < argc) conf = argv[++i];
+    int bad = cfg_load(&a->cfg, conf);
+    if (bad) { fprintf(stderr, "camd: %s line %d: bad setting\n", conf, bad); return 2; }
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "-c")) { i++; continue; }
+        if (cfg_set(&a->cfg, argv[i]) != 0) { fprintf(stderr, "camd: bad argument '%s'\n", argv[i]); return 2; }
+    }
+
+    signal(SIGPIPE, SIG_IGN);
+    struct sigaction sa = { .sa_handler = on_signal };
+    sigaction(SIGINT, &sa, NULL);
+    sigaction(SIGTERM, &sa, NULL);
+
+    if (rtp_h264_init(&a->rtp, on_au, a) != 0 || hub_init(&a->hub, (hub_io_t){ hub_send, hub_backlog }) != 0) {
+        fprintf(stderr, "camd: out of memory\n");
+        return 1;
+    }
+    if (rtsp_client_init(&a->rtsp, a->cfg.rtsp_url, on_rtp, on_param, a) != 0) {
+        fprintf(stderr, "camd: bad rtsp_url '%s' (numeric IPv4 only)\n", a->cfg.rtsp_url);
+        return 2;
+    }
+    if (http_server_init(&a->http, "0.0.0.0", a->cfg.http_port, on_request, NULL, on_close, a) != 0) {
+        fprintf(stderr, "camd: cannot listen on port %d: %s\n", a->cfg.http_port, strerror(errno));
+        return 1;
+    }
+    fprintf(stderr, "camd: http on :%d, camera %s\n", a->cfg.http_port, a->cfg.rtsp_url);
+
+    a->win_start_ms = a->last_log_ms = now_ms();
+    while (!stop_requested) {
+        uint64_t now = now_ms();
+        rtsp_client_tick(&a->rtsp, now);
+        struct pollfd pfd[HTTP_MAX_CONNS + 2];
+        size_t n = 0;
+        int have_rtsp = rtsp_client_pollfd(&a->rtsp, &pfd[0]);
+        if (have_rtsp) n = 1;
+        size_t hn = http_server_pollfds(&a->http, pfd + n, HTTP_MAX_CONNS + 1);
+        int r = poll(pfd, n + hn, 50);
+        if (r < 0 && errno != EINTR) { perror("camd: poll"); break; }
+        now = now_ms();
+        if (r > 0) {
+            if (have_rtsp && pfd[0].revents) rtsp_client_handle(&a->rtsp, pfd[0].revents, now);
+            http_server_handle(&a->http, pfd + n, hn);
+        }
+        update_stats(a, now);
+    }
+
+    fprintf(stderr, "camd: stopping\n");
+    http_server_free(&a->http);
+    rtsp_client_close(&a->rtsp, now_ms());
+    hub_free(&a->hub);
+    rtp_h264_free(&a->rtp);
+    return 0;
+}
