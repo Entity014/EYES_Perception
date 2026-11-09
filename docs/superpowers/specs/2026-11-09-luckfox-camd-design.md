@@ -150,7 +150,7 @@ camd listens on `0.0.0.0:<http_port>` (default 80).
 | `GET /files/<session>/<NNN>.mp4` | Downloads or plays one part. Supports `Range`. Uses `Content-Disposition: inline` by default and `attachment` with `?dl=1`. |
 | `GET /files/<session>.mp4` | Virtual concatenation of the whole session (§5.3). Supports `Range` and the same `?dl=1`. |
 | `DELETE /api/sessions/<session>` | Deletes the whole session. Returns 409 if it is recording. |
-| `DELETE /api/sessions/<session>/<NNN>` | Deletes one part. Returns 409 for the part being recorded. If the session ends up empty, its folder is removed. |
+| `DELETE /api/sessions/<session>/<NNN>` | Deletes one part. Returns 409 while that session is being recorded (deleting rewrites the session's `index`, which the writer is appending to). If the session ends up empty, its folder is removed. |
 | `WS /live` | §5.1 |
 
 **Input validation:**

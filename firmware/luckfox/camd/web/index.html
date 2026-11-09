@@ -456,7 +456,6 @@ dialog.player { width: min(68rem, calc(100vw - 2rem)); padding: 1rem; }
 .player-head p { margin: 0; font-size: var(--step--1); }
 .player-frame { position: relative; aspect-ratio: 16 / 9; background: var(--vf); border-radius: 0.375rem; overflow: hidden; }
 .player-frame video { position: absolute; inset: 0; width: 100%; height: 100%; }
-.player-note { position: absolute; inset: 0; display: grid; place-content: center; color: var(--vf-ink); font-size: var(--step--1); opacity: 0.7; pointer-events: none; padding: 1rem; text-align: center; }
 dialog .btn.solid-danger { background: var(--tally); color: var(--tally-ink); border-color: var(--tally); }
 
 .toast {
@@ -524,10 +523,10 @@ dialog .btn.solid-danger { background: var(--tally); color: var(--tally-ink); bo
   <div class="side">
   <section class="panel rec" aria-label="Recording">
    <div class="rec-row">
-    <button type="button" class="rec-btn" id="recBtn" disabled><span class="icon" aria-hidden="true"></span><span id="recLabel">Record</span></button>
+    <button type="button" class="rec-btn" id="recBtn"><span class="icon" aria-hidden="true"></span><span id="recLabel">Record</span></button>
     <div class="rec-time">
       <span class="clock num" id="recClock" aria-live="off">00:00:00</span>
-      <span class="sub" id="recSub">Recording comes in the next build</span>
+      <span class="sub" id="recSub">Not recording</span>
     </div>
    </div>
   </section>
@@ -547,7 +546,7 @@ dialog .btn.solid-danger { background: var(--tally); color: var(--tally-ink); bo
       <h2 id="filesTitle">Recordings</h2>
       <span class="muted num" id="filesCount"></span>
     </div>
-    <ul class="files-list" id="files"><li class="empty">Recording comes in the next build.</li></ul>
+    <ul class="files-list" id="files"><li class="empty">Loading recordings…</li></ul>
   </section>
   </div>
 
@@ -564,8 +563,7 @@ dialog .btn.solid-danger { background: var(--tally); color: var(--tally-ink); bo
     <form method="dialog"><button class="btn" value="close">Close</button></form>
   </div>
   <div class="player-frame">
-    <video controls playsinline preload="metadata"></video>
-    <span class="player-note">Mockup: the recording plays here, with seeking and full screen</span>
+    <video id="playerVideo" controls playsinline preload="metadata"></video>
   </div>
 </dialog>
 
@@ -574,7 +572,7 @@ dialog .btn.solid-danger { background: var(--tally); color: var(--tally-ink); bo
   <p id="confirmBody"></p>
   <form method="dialog">
     <button class="btn" value="cancel" autofocus>Cancel</button>
-    <button class="btn solid-danger" value="delete">Delete file</button>
+    <button class="btn solid-danger" value="delete">Delete</button>
   </form>
 </dialog>
 
@@ -625,10 +623,11 @@ dialog .btn.solid-danger { background: var(--tally); color: var(--tally-ink); bo
 
   function pump() {
     if (!sb || sb.updating || !queue.length) return;
+    const seg = queue.shift();
     try {
-      sb.appendBuffer(queue.shift());
+      sb.appendBuffer(seg);
     } catch (e) {
-      if (e.name === 'QuotaExceededError') trim(true); else reconnect();
+      if (e.name === 'QuotaExceededError') { queue.unshift(seg); trim(true); } else reconnect();
     }
   }
 
@@ -699,25 +698,247 @@ dialog .btn.solid-danger { background: var(--tally); color: var(--tally-ink); bo
     $('vfDelay').textContent = `Delay ${Math.max(0, delay).toFixed(1)} s`;
   }, 500);
 
-  // ---- camera status ----
+  // ---- formatting ----
+  const MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  const pad = (n) => String(n).padStart(2, '0');
+  const hms = (s) => `${pad(Math.floor(s / 3600))}:${pad(Math.floor(s / 60) % 60)}:${pad(Math.floor(s % 60))}`;
+  const mmss = (ms) => { const s = Math.round(ms / 1000); return `${pad(Math.floor(s / 60))}:${pad(s % 60)}`; };
+  const dur = (ms) => { const s = Math.round(ms / 1000); return s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor(s / 60) % 60} min` : s >= 60 ? `${Math.round(s / 60)} min` : `${s} s`; };
+  const fmtSize = (b) => b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : b >= 1e6 ? `${Math.round(b / 1e6)} MB` : b > 0 ? `${Math.max(1, Math.round(b / 1e3))} kB` : '0 MB';
+  const every = (sec) => sec < 60 ? `${sec} s` : `${Math.round(sec / 60)} min`;
+  const fmtWhen = (ms) => {
+    if (ms == null || ms < 0) return 'Unknown time';
+    const d = new Date(ms);
+    const year = d.getFullYear() === new Date().getFullYear() ? '' : ` ${d.getFullYear()}`;
+    return `${pad(d.getDate())} ${MON[d.getMonth()]}${year} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+  const partName = (n) => String(n).padStart(3, '0');
+  const ICON_PLAY = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z"/></svg>';
+  const ICON_DL = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 19.5h14"/></svg>';
+  const ICON_DEL = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 7h15M9.5 7V4.5h5V7m-8 0 .8 12.5h9.4L17.5 7"/></svg>';
+
+  let toastTimer;
+  function toast(msg) {
+    const t = $('toast');
+    t.textContent = msg;
+    t.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => t.classList.remove('show'), 2600);
+  }
+
+  async function api(method, path, body) {
+    const r = await fetch(path, { method, cache: 'no-store', headers: body ? { 'Content-Type': 'application/json' } : {},
+                                  body: body ? JSON.stringify(body) : undefined });
+    let data = null;
+    try { data = await r.json(); } catch {}
+    return { ok: r.ok, status: r.status, data };
+  }
+
+  // ---- status: camera, recording, storage ----
+  const STOP_TEXT = { disk_full: 'Stopped: the card is full', quota: 'Stopped: recording space used up',
+                      write_error: 'Stopped: could not write to the card' };
+  let st = null, stAt = 0, busy = false, lastKey = '';
+
+  function renderStatus() {
+    const s = st;
+    if (!s) return;
+    $('vfStats').textContent = `${Math.round(s.fps)} fps   ${(s.bitrate_kbps / 1000).toFixed(1)} Mbps`;
+    $('conn').textContent = s.rtsp_connected ? 'Camera connected' : 'No picture';
+    $('conn').dataset.state = s.rtsp_connected ? 'on' : 'off';
+    $('stRtsp').textContent = s.rtsp_connected ? 'OK' : 'Lost, reconnecting';
+    $('stRtsp').className = s.rtsp_connected ? '' : 'bad';
+    $('stViewers').textContent = String(s.live_clients);
+    $('stClock').textContent = s.clock_set ? 'Set' : 'Not set';
+    $('stClock').className = s.clock_set ? 'num' : 'bad num';
+    $('stGaps').textContent = s.gaps ? `About ${s.gaps} s` : 'None';
+    $('stGaps').className = s.gaps ? 'bad num' : 'num';
+    if (!s.rtsp_connected && body.dataset.live === 'ok') setLive('offline');
+
+    const on = s.recording || s.armed;
+    body.dataset.rec = s.recording ? 'on' : 'off';
+    $('recLabel').textContent = on ? 'Stop' : 'Record';
+    $('recBtn').disabled = busy || (!on && (!s.rtsp_connected || body.dataset.space === 'full'));
+    $('recSub').textContent = s.recording ? `Part ${s.part}, new part every ${every(s.segment_sec)}`
+      : s.armed ? 'Starting at the next keyframe' : (STOP_TEXT[s.stop_reason] || 'Not recording');
+    body.dataset.clock = s.clock_set ? 'set' : 'unset';
+
+    const cap = s.cap_bytes, used = s.used_bytes;
+    const left = Math.max(0, Math.min(cap - used, s.free_bytes - s.min_free_bytes));
+    $('meterBar').style.width = `${Math.min(100, (used / cap) * 100)}%`;
+    $('meter').setAttribute('aria-valuenow', String(Math.round(used / 1e6)));
+    $('meter').setAttribute('aria-valuemax', String(Math.round(cap / 1e6)));
+    $('storeUsed').textContent = `${fmtSize(used)} of ${fmtSize(cap)} used`;
+    const bps = Math.max(s.bitrate_kbps, 300) * 125;          /* bytes per second, floor 0.3 Mbps */
+    const hours = left / bps / 3600;
+    $('storeLeft').textContent = left <= 0 ? 'No recording time left'
+      : `About ${Math.floor(hours)} h ${Math.round((hours % 1) * 60)} min of recording left`;
+    body.dataset.space = (s.stop_reason === 'disk_full' || s.stop_reason === 'quota' || left <= 0) ? 'full'
+      : left < Math.min(cap * 0.1, 500e6) ? 'low' : 'ok';
+    tick();
+  }
+
+  function tick() {                                          /* smooth timer between polls */
+    if (!st) return;
+    const ms = st.recording ? st.rec_ms + (Date.now() - stAt) : 0;
+    $('recClock').textContent = hms(ms / 1000);
+    $('tallyTime').textContent = 'REC ' + hms(ms / 1000);
+  }
+  setInterval(tick, 250);
+
   async function pollStatus() {
     try {
-      const r = await fetch('/api/status', { cache: 'no-store' });
-      const s = await r.json();
-      $('vfStats').textContent = `${Math.round(s.fps)} fps\u00a0\u00a0 ${(s.bitrate_kbps / 1000).toFixed(1)} Mbps`;
-      $('conn').textContent = s.rtsp_connected ? 'Camera connected' : 'No picture';
-      $('conn').dataset.state = s.rtsp_connected ? 'on' : 'off';
-      $('stRtsp').textContent = s.rtsp_connected ? 'OK' : 'Lost, reconnecting';
-      $('stRtsp').className = s.rtsp_connected ? '' : 'bad';
-      $('stViewers').textContent = String(s.live_clients);
-      if (!s.rtsp_connected && body.dataset.live === 'ok') setLive('offline');
+      const r = await api('GET', '/api/status');
+      if (!r.ok) throw new Error();
+      st = r.data;
+      stAt = Date.now();
+      renderStatus();
+      const key = `${st.recording}|${st.session}|${st.part}`;
+      if (key !== lastKey) { lastKey = key; loadSessions(); }
     } catch {
       $('conn').textContent = 'Camera unreachable';
       $('conn').dataset.state = 'off';
     }
   }
+
+  $('recBtn').addEventListener('click', async () => {
+    if (!st || busy) return;
+    busy = true;
+    renderStatus();
+    const stopping = st.recording || st.armed;
+    const r = await api('POST', stopping ? '/api/record/stop' : '/api/record/start');
+    busy = false;
+    if (r.ok) { st = r.data; stAt = Date.now(); toast(stopping ? 'Recording stopped. It is at the top of Recordings.' : 'Recording started'); }
+    else toast(r.data && r.data.error === 'no_stream' ? 'No picture from the camera, so nothing to record'
+              : STOP_TEXT[r.data && r.data.error] || 'Could not start recording');
+    renderStatus();
+    loadSessions();
+  });
+
+  // ---- recordings ----
+  let sessions = [];
+  const expanded = new Set();
+  const collapsedLive = new Set();
+  const sum = (ss, k) => ss.parts.reduce((a, p) => a + p[k], 0);
+  const sessionUrl = (ss) => `/files/${ss.id}.mp4`;
+  const partUrl = (ss, n) => `/files/${ss.id}/${partName(n)}.mp4`;
+
+  async function loadSessions() {
+    const r = await api('GET', '/api/sessions').catch(() => null);
+    if (!r || !r.ok) return;
+    sessions = r.data;
+    renderFiles();
+  }
+
+  function renderFiles() {
+    const ul = $('files');
+    const focusId = document.activeElement && document.activeElement.getAttribute('aria-controls');
+    ul.textContent = '';
+    $('filesCount').textContent = `${sessions.length} ${sessions.length === 1 ? 'recording' : 'recordings'}`;
+    if (!sessions.length) {
+      ul.innerHTML = '<li class="empty">No recordings yet. Press Record to make the first one.</li>';
+      return;
+    }
+    for (const ss of sessions) {
+      const live = ss.recording;
+      const many = ss.parts.length > 1 || live;
+      const open = many && (expanded.has(ss.id) || (live && !collapsedLive.has(ss.id)));
+      const off = live ? 'aria-disabled="true" tabindex="-1"' : '';
+      const li = document.createElement('li');
+      li.className = 'session';
+      let from = 0;
+      const parts = ss.parts.map((p) => {
+        const a = from;
+        from += p.duration_ms;
+        const offp = p.recording ? 'aria-disabled="true" tabindex="-1"' : '';
+        return `<li class="part" data-n="${p.n}">
+            <span class="pmeta num"><span>Part ${p.n}</span><span class="muted">${mmss(a)}–${mmss(a + p.duration_ms)}</span><span class="muted">${fmtSize(p.bytes)}</span></span>
+            <span class="actions">
+              <button type="button" class="btn icon" data-act="play" aria-label="Play part ${p.n}" title="Play part ${p.n}" ${offp}>${ICON_PLAY}</button>
+              <a class="btn icon" data-act="dl" href="${partUrl(ss, p.n)}?dl=1" download aria-label="Download part ${p.n}" title="Download part ${p.n}" ${offp}>${ICON_DL}</a>
+              <button type="button" class="btn icon danger" data-act="del" aria-label="Delete part ${p.n}" title="Delete part ${p.n}" ${off}>${ICON_DEL}</button>
+            </span>
+          </li>`;
+      }).join('');
+      li.innerHTML = `
+        <div class="srow">
+          <button type="button" class="disc" ${many ? `aria-expanded="${open}" aria-controls="parts-${ss.id}"` : 'disabled'}>
+            <span class="chev" aria-hidden="true"></span>
+            <span><span class="when">${fmtWhen(ss.start_ms)}</span>${live ? '<span class="badge">Recording</span>' : ''}</span>
+            <span class="meta num"><span>${dur(ss.duration_ms)}</span><span>${fmtSize(ss.bytes)}</span><span>${ss.parts.length} ${ss.parts.length === 1 ? 'part' : 'parts'}</span></span>
+          </button>
+          <div class="actions">
+            <button type="button" class="btn" data-act="play" ${off}>Play</button>
+            <a class="btn" data-act="dl" href="${sessionUrl(ss)}?dl=1" download ${off}>${ss.parts.length > 1 ? 'Download all' : 'Download'}</a>
+            <button type="button" class="btn danger" data-act="del" ${off}>Delete</button>
+          </div>
+        </div>
+        ${many ? `<ul class="parts" id="parts-${ss.id}" ${open ? '' : 'hidden'}>${parts}</ul>` : ''}`;
+      const disc = li.querySelector('.disc');
+      if (many) disc.addEventListener('click', () => {
+        const nowOpen = disc.getAttribute('aria-expanded') !== 'true';
+        if (live) { nowOpen ? collapsedLive.delete(ss.id) : collapsedLive.add(ss.id); }
+        else { nowOpen ? expanded.add(ss.id) : expanded.delete(ss.id); }
+        renderFiles();
+      });
+      if (!live) {
+        li.querySelector('.srow [data-act="play"]').addEventListener('click', () => play(ss));
+        li.querySelector('.srow [data-act="del"]').addEventListener('click', () => askDelete(ss));
+      }
+      for (const row of li.querySelectorAll('.part')) {
+        const n = Number(row.dataset.n);
+        const p = ss.parts.find((x) => x.n === n);
+        if (!p.recording) row.querySelector('[data-act="play"]').addEventListener('click', () => play(ss, n));
+        if (!live) row.querySelector('[data-act="del"]').addEventListener('click', () => askDelete(ss, n));
+      }
+      ul.append(li);
+    }
+    if (focusId) document.querySelector(`[aria-controls="${focusId}"]`)?.focus();
+  }
+
+  const player = $('player');
+  const playerVideo = $('playerVideo');
+  function play(ss, n) {
+    $('playerTitle').textContent = `${fmtWhen(ss.start_ms)} recording`;
+    if (n) {
+      const idx = ss.parts.findIndex((x) => x.n === n);
+      const from = ss.parts.slice(0, idx).reduce((a, p) => a + p.duration_ms, 0);
+      const p = ss.parts[idx];
+      $('playerSub').textContent = `Part ${n} of ${ss.parts.length}, ${mmss(from)}–${mmss(from + p.duration_ms)}`;
+      playerVideo.src = partUrl(ss, n);
+    } else {
+      $('playerSub').textContent = ss.parts.length > 1 ? `All ${ss.parts.length} parts, ${dur(ss.duration_ms)}` : dur(ss.duration_ms);
+      playerVideo.src = sessionUrl(ss);
+    }
+    player.showModal();
+    playerVideo.play().catch(() => {});
+  }
+  player.addEventListener('close', () => { playerVideo.pause(); playerVideo.removeAttribute('src'); playerVideo.load(); });
+
+  function askDelete(ss, n) {
+    const d = $('confirm');
+    const part = n ? ss.parts.find((x) => x.n === n) : null;
+    const bytes = part ? part.bytes : ss.bytes;
+    $('confirmTitle').textContent = part ? `Delete part ${n} of the ${fmtWhen(ss.start_ms)} recording?` : `Delete the ${fmtWhen(ss.start_ms)} recording?`;
+    $('confirmBody').textContent = part
+      ? `${fmtSize(bytes)} will be removed from the camera's card. The other parts stay. This can't be undone.`
+      : `All ${ss.parts.length} ${ss.parts.length === 1 ? 'part' : 'parts'} (${fmtSize(bytes)}) will be removed from the camera's card. This can't be undone.`;
+    d.returnValue = '';
+    d.onclose = async () => {
+      const go = d.returnValue === 'delete';
+      d.returnValue = '';
+      if (!go) return;
+      const r = await api('DELETE', part ? `/api/sessions/${ss.id}/${partName(n)}` : `/api/sessions/${ss.id}`);
+      toast(r.ok ? (part ? 'Part deleted' : 'Recording deleted') : 'Could not delete: it may be recording');
+      loadSessions();
+      pollStatus();
+    };
+    d.showModal();
+  }
+
+  // ---- start ----
+  api('POST', '/api/time', { epoch_ms: Date.now() }).finally(pollStatus);
   setInterval(pollStatus, 2000);
-  pollStatus();
+  setInterval(() => { if (document.visibilityState === 'visible') loadSessions(); }, 15000);
   connect();
 })();
 </script>
