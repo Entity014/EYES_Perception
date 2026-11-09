@@ -29,6 +29,12 @@ size_t fmp4_fragment_size(const fmp4_sample_t *s, size_t n);
 size_t fmp4_fragment(uint8_t *out, size_t cap, uint32_t seq, uint64_t base_dts,
                      const fmp4_sample_t *s, size_t n);
 
+/* Inspect a file written by this module (or any fMP4): *init_len = bytes of ftyp + moov.
+ * If duration is not NULL it receives the summed sample durations (90 kHz) of every fragment whose
+ * mdat is complete, so a part cut short by power loss reports what is actually playable.
+ * Returns 0, or -1 if the file cannot be read or does not start with ftyp + moov. */
+int fmp4_probe_file(const char *path, uint64_t *init_len, uint64_t *duration);
+
 /* Duration between two 32-bit RTP timestamps. Falls back to FMP4_DEFAULT_DURATION when
  * the step is zero, backwards, or longer than 10 s (stream restart). */
 uint32_t fmp4_ts_delta(uint32_t prev_ts, uint32_t ts);

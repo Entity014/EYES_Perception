@@ -132,6 +132,31 @@ static void parts_concatenate_into_one_stream(void) {
     free(a); free(b);
 }
 
+static void probes_init_length_and_playable_duration(void) {
+    size_t cap = fx.size * 2;
+    uint8_t *buf = malloc(cap);
+    uint32_t seq = 1; uint64_t dts = 0; size_t init_len;
+    size_t len = write_part(buf, cap, 0, nsamples, &seq, &dts, &init_len);
+    save("build/fmp4_probe.mp4", buf, len);
+    uint64_t il = 0, dur = 0;
+    CHECK_EQ(fmp4_probe_file("build/fmp4_probe.mp4", &il, &dur), 0);
+    CHECK_EQ(il, init_len);
+    CHECK_EQ(dur, 120 * 3000);
+    il = 0;
+    CHECK_EQ(fmp4_probe_file("build/fmp4_probe.mp4", &il, NULL), 0);   /* init only */
+    CHECK_EQ(il, init_len);
+    save("build/fmp4_cut.mp4", buf, len - 100);         /* power cut inside the last mdat */
+    CHECK_EQ(fmp4_probe_file("build/fmp4_cut.mp4", &il, &dur), 0);
+    CHECK_EQ(dur, 90 * 3000);                           /* three complete GOP fragments */
+    save("build/fmp4_initonly.mp4", buf, init_len);
+    CHECK_EQ(fmp4_probe_file("build/fmp4_initonly.mp4", &il, &dur), 0);
+    CHECK_EQ(dur, 0);
+    save("build/fmp4_garbage.mp4", (const uint8_t *)"not an mp4 at all", 17);
+    CHECK_EQ(fmp4_probe_file("build/fmp4_garbage.mp4", &il, &dur), -1);
+    CHECK_EQ(fmp4_probe_file("build/does-not-exist.mp4", &il, &dur), -1);
+    free(buf);
+}
+
 static void fragment_size_is_exact(void) {
     size_t need = fmp4_fragment_size(samples, 30);
     uint8_t *buf = malloc(need);
@@ -149,5 +174,6 @@ static void ts_delta_handles_wrap_and_jumps(void) {
 }
 
 TEST_MAIN(load(); RUN(init_segment_rejects_missing_params); RUN(single_file_plays);
-          RUN(parts_concatenate_into_one_stream); RUN(fragment_size_is_exact); RUN(ts_delta_handles_wrap_and_jumps);
+          RUN(parts_concatenate_into_one_stream); RUN(probes_init_length_and_playable_duration);
+          RUN(fragment_size_is_exact); RUN(ts_delta_handles_wrap_and_jumps);
           for (size_t i = 0; i < nsamples; i++) free(sample_buf[i]); annexb_free(&fx))

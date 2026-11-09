@@ -1,6 +1,10 @@
 #include "fmp4.h"
 
+#include <fcntl.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "h264_sps.h"
 
@@ -169,4 +173,85 @@ uint32_t fmp4_ts_delta(uint32_t prev_ts, uint32_t ts) {
     uint32_t d = ts - prev_ts;
     if (d == 0 || d > 10u * FMP4_TIMESCALE) return FMP4_DEFAULT_DURATION;
     return d;
+}
+
+/* ---------- reading ---------- */
+
+static uint32_t rd32(const uint8_t *p) {
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+}
+
+/* Sum of sample durations in one moof (box payload, after its 8-byte header). */
+static uint64_t moof_duration(const uint8_t *p, size_t n) {
+    uint64_t total = 0;
+    for (size_t i = 0; i + 8 <= n;) {                   /* children of moof */
+        uint32_t sz = rd32(p + i);
+        if (sz < 8 || i + sz > n) break;
+        if (!memcmp(p + i + 4, "traf", 4)) {
+            uint32_t default_dur = 0;
+            for (size_t j = i + 8; j + 8 <= i + sz;) {  /* children of traf */
+                uint32_t bs = rd32(p + j);
+                if (bs < 8 || j + bs > i + sz) break;
+                const uint8_t *b = p + j + 8;
+                size_t bl = bs - 8;
+                if (!memcmp(p + j + 4, "tfhd", 4) && bl >= 8) {
+                    uint32_t fl = rd32(b) & 0xffffff;
+                    size_t o = 8;                       /* version/flags + track_ID */
+                    if (fl & 0x01) o += 8;
+                    if (fl & 0x02) o += 4;
+                    if ((fl & 0x08) && o + 4 <= bl) default_dur = rd32(b + o);
+                } else if (!memcmp(p + j + 4, "trun", 4) && bl >= 8) {
+                    uint32_t fl = rd32(b) & 0xffffff;
+                    uint32_t count = rd32(b + 4);
+                    size_t o = 8;
+                    if (fl & 0x001) o += 4;
+                    if (fl & 0x004) o += 4;
+                    size_t per = (size_t)(((fl & 0x100) != 0) + ((fl & 0x200) != 0) + ((fl & 0x400) != 0) +
+                                          ((fl & 0x800) != 0)) * 4;
+                    for (uint32_t k = 0; k < count && o + per <= bl; k++, o += per)
+                        total += (fl & 0x100) ? rd32(b + o) : default_dur;
+                }
+                j += bs;
+            }
+        }
+        i += sz;
+    }
+    return total;
+}
+
+int fmp4_probe_file(const char *path, uint64_t *init_len, uint64_t *duration) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    struct stat st;
+    if (fstat(fd, &st) != 0) { close(fd); return -1; }
+    uint64_t size = (uint64_t)st.st_size, pos = 0, total = 0, pending = 0;
+    int seen = 0, ok = -1;                              /* boxes seen: ftyp=1, moov=2 */
+    uint8_t *moof = NULL;
+    while (pos + 8 <= size) {
+        uint8_t h[16];
+        if (pread(fd, h, 16 <= size - pos ? 16 : 8, (off_t)pos) < 8) break;
+        uint64_t bs = rd32(h), hl = 8;
+        if (bs == 1) { if (size - pos < 16) break; bs = ((uint64_t)rd32(h + 8) << 32) | rd32(h + 12); hl = 16; }
+        else if (bs == 0) bs = size - pos;
+        if (bs < hl) break;
+        if (seen < 2) {
+            if (memcmp(h + 4, seen == 0 ? "ftyp" : "moov", 4) != 0) break;
+            if (pos + bs > size) break;
+            if (++seen == 2) { *init_len = pos + bs; ok = 0; if (!duration) break; }
+        } else if (!memcmp(h + 4, "moof", 4)) {
+            if (bs > 1u << 20 || pos + bs > size) break;
+            moof = realloc(moof, (size_t)bs);
+            if (!moof || pread(fd, moof, (size_t)bs, (off_t)pos) != (ssize_t)bs) break;
+            pending = moof_duration(moof + hl, (size_t)(bs - hl));
+        } else if (!memcmp(h + 4, "mdat", 4)) {
+            if (pos + bs > size) break;                 /* cut short: not playable */
+            total += pending;
+            pending = 0;
+        }
+        pos += bs;
+    }
+    free(moof);
+    close(fd);
+    if (ok == 0 && duration) *duration = total;
+    return ok;
 }
