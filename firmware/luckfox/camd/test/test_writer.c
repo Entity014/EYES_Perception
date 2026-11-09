@@ -1,0 +1,98 @@
+#include "test.h"
+#include "writer.h"
+
+#include <sys/stat.h>
+#include <unistd.h>
+
+static char tmp[64];
+
+static size_t file_size(const char *p) {
+    struct stat st;
+    return stat(p, &st) == 0 ? (size_t)st.st_size : (size_t)-1;
+}
+
+static uint8_t *dup_bytes(const char *s) {
+    uint8_t *b = malloc(strlen(s));
+    memcpy(b, s, strlen(s));
+    return b;
+}
+
+static void writes_file_and_index(void) {
+    writer_t w;
+    CHECK_EQ(writer_start(&w, 1 << 20, 5000), 0);
+    char dir[128], file[160], idx[160];
+    snprintf(dir, sizeof dir, "%s/s1", tmp);
+    snprintf(file, sizeof file, "%s/001.mp4", dir);
+    snprintf(idx, sizeof idx, "%s/index", dir);
+    CHECK_EQ(writer_open(&w, dir, file, (const uint8_t *)"INIT", 4), 0);
+    CHECK_EQ(writer_write(&w, dup_bytes("hello "), 6), 0);
+    CHECK_EQ(writer_write(&w, dup_bytes("world"), 5), 0);
+    CHECK_EQ(writer_close(&w, idx, "001 1500\n"), 0);
+    writer_wait_idle(&w);
+    CHECK_EQ(writer_error(&w), 0);
+    CHECK_EQ(w.written, 15);
+    FILE *f = fopen(file, "rb");
+    char buf[32] = { 0 };
+    CHECK(f && fread(buf, 1, sizeof buf, f) == 15);
+    if (f) fclose(f);
+    CHECK_STR(buf, "INIThello world");
+    f = fopen(idx, "r");
+    char line[32] = { 0 };
+    CHECK(f && fgets(line, sizeof line, f));
+    if (f) fclose(f);
+    CHECK_STR(line, "001 1500\n");
+    writer_stop(&w);
+    unlink(file); unlink(idx); rmdir(dir);
+}
+
+static void bounded_queue_rejects_without_taking_ownership(void) {
+    writer_t w;
+    writer_start(&w, 10, 5000);
+    char dir[128], file[160];
+    snprintf(dir, sizeof dir, "%s/s2", tmp);
+    snprintf(file, sizeof file, "%s/001.mp4", dir);
+    writer_hold(&w, 1);                                 /* simulate a stalled card */
+    writer_open(&w, dir, file, (const uint8_t *)"I", 1);
+    uint8_t *a = dup_bytes("12345678");
+    uint8_t *b = dup_bytes("abcdef");
+    CHECK_EQ(writer_write(&w, a, 8), 0);
+    CHECK_EQ(writer_queued(&w), 8);
+    CHECK_EQ(writer_write(&w, b, 6), -1);               /* 8 + 6 > 10: caller still owns b */
+    free(b);
+    writer_hold(&w, 0);
+    writer_wait_idle(&w);
+    CHECK_EQ(writer_queued(&w), 0);
+    CHECK_EQ(file_size(file), 9);
+    writer_stop(&w);
+    unlink(file); rmdir(dir);
+}
+
+static void latches_errors(void) {
+    writer_t w;
+    writer_start(&w, 1 << 20, 5000);
+    writer_open(&w, "/proc/camd-no-such-dir", "/proc/camd-no-such-dir/001.mp4", (const uint8_t *)"I", 1);
+    writer_write(&w, dup_bytes("x"), 1);                /* dropped: no open file */
+    writer_wait_idle(&w);
+    CHECK(writer_error(&w) != 0);
+    CHECK_EQ(w.written, 0);
+    writer_clear_error(&w);
+    CHECK_EQ(writer_error(&w), 0);
+    writer_stop(&w);
+}
+
+static void stop_drains_queue(void) {
+    writer_t w;
+    writer_start(&w, 1 << 20, 0);                       /* sync after every write */
+    char dir[128], file[160];
+    snprintf(dir, sizeof dir, "%s/s3", tmp);
+    snprintf(file, sizeof file, "%s/001.mp4", dir);
+    writer_open(&w, dir, file, (const uint8_t *)"I", 1);
+    for (int i = 0; i < 100; i++) writer_write(&w, dup_bytes("0123456789"), 10);
+    writer_stop(&w);                                    /* returns only after everything is on disk */
+    CHECK_EQ(file_size(file), 1001);
+    unlink(file); rmdir(dir);
+}
+
+TEST_MAIN(snprintf(tmp, sizeof tmp, "/tmp/camd-writer-XXXXXX"); if (!mkdtemp(tmp)) return 1;
+          RUN(writes_file_and_index); RUN(bounded_queue_rejects_without_taking_ownership);
+          RUN(latches_errors); RUN(stop_drains_queue); rmdir(tmp))
