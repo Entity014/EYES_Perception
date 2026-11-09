@@ -31,7 +31,7 @@ These were measured on the board on 2026-11-09. They are constraints on the desi
 | rkipc config writes | rkipc writes its in-memory config back to `/userdata/rkipc.ini` when it exits. To edit the file: stop rkipc, then edit, then start it. |
 | Port 554 stuck after restart | rkipc spawns `udhcpc`, which inherits rkipc's sockets because they are not CLOEXEC. Always `killall udhcpc` together with rkipc. |
 | Clock | No RTC and no NTP reachable, so the clock boots at 1970. |
-| microSD | Reports 64 GB but **failed F3** (fake capacity). Partitions p1–p7 fill the first ~6.8 GB, with rootfs p7 at 6 GB and `/userdata` p6 at 238 MB. The user keeps this card. See §7.4. |
+| microSD | Reports 64 GB (CID name `asdfg`): **fake capacity**. Reads hang the card at 10 GiB. Partitions p1–p7 fill the first ~6.8 GB, with rootfs p7 at 6 GB (5.6 GB free) and `/userdata` p6 at 238 MB. The user keeps this card. See §7.2. |
 
 ## 3. Architecture
 
@@ -104,7 +104,7 @@ Every module is plain C11 with no dependencies outside libc. Every module except
 - **Durability:** the writer thread calls `fdatasync` every 5 s. On power loss you lose at most about the last 5 s, and the file still plays up to its last complete fragment.
 - **Never starts by itself:** camd boots idle. If camd crashes and respawns, recording stays stopped.
 - **Queue overflow:** if the SD writer falls more than 2 MB behind (about 20 s of video), frames are dropped until the next IDR and `gaps` is incremented. This never blocks the event loop.
-- **Low space:** the check runs before each fragment. Recording stops when `free < min_free_mb` (default 200) or `used_by_rec > max_used_mb` (§7.4). The UI shows the reason. **Nothing is deleted automatically.**
+- **Low space:** the check runs before each fragment. Recording stops when `free < min_free_mb` (default 200) or `used_by_rec > max_used_mb` (§7.2). The UI shows the reason. **Nothing is deleted automatically.**
 
 ### 5.3 "Download all" / "Play" for a session
 
@@ -172,23 +172,20 @@ camd listens on `0.0.0.0:<http_port>` (default 80).
     001.mp4
 ```
 
-### 7.2 Filesystem
+### 7.2 Location: the rootfs, on a fake-capacity card
 
-The target is ext4, because the journal makes it more robust to power loss and the card never needs to be read by a PC. The OS lives on separate partitions, so a full recording area cannot stop the camera from booting.
+The card is fake. Past its real capacity it may hang (verified: a read at 10 GiB hung it and took userland down) or wrap onto the boot area. So:
 
-### 7.3 Interim location
+- **No new partition, no access past p7.**
+- Recordings go to `rec_dir=/rec` on the existing ext4 rootfs (p7). It is journaled, and it sits entirely below ~6.9 GB.
+- **Verified 2026-11-09 with a write/verify test through ext4.** It wrote 18 × 256 MiB (4.5 GiB) with unique per-4-MiB headers so aliasing would be caught. The page cache was dropped before reading back.
+- Result: 18/18 md5 match, no kernel I/O errors. Write ≈ 5.8 MB/s, read ≈ 19.7 MB/s. That is about 50× the recording rate.
+- Guards against filling the OS filesystem:
+  - `max_used_mb=4500`, which is about 15 h at about 5 MB/min.
+  - `min_free_mb=200`.
+  - Together they leave about 1 GB free for the OS.
 
-Until §7.4 is resolved, use `rec_dir=/userdata/rec` with `max_used_mb=150`.
-
-### 7.4 Fake-capacity card
-
-The card failed F3. Writes past its real capacity typically wrap around to the start of the card, where boot and rootfs live, and would brick the camera. The required steps:
-
-1. Get the card's real capacity from the user's F3 result, or re-run `f3probe` with the card in the PC (that test is destructive, so the card must be re-flashed afterwards).
-2. Create `p8` (ext4) in the unallocated space after p7, ending at `real capacity − 10 %`. Mount it at `/mnt/sdcard`.
-3. Set `max_used_mb` in camd to the size of p8 minus a margin. This is a second, independent guard.
-
-This step is a deploy task, not code. camd only honours `rec_dir` and `max_used_mb`.
+If the card is ever replaced with a genuine one, the same code works with a dedicated partition. Only `rec_dir` and `max_used_mb` change.
 
 ## 8. Build, deploy, test
 
@@ -212,10 +209,10 @@ This step is a deploy task, not code. camd only honours `rec_dir` and `max_used_
 ```
 rtsp_url=rtsp://127.0.0.1:554/live/0
 http_port=80
-rec_dir=/userdata/rec
+rec_dir=/rec
 segment_sec=300
 min_free_mb=200
-max_used_mb=150
+max_used_mb=4500
 ```
 
 ### 8.4 Deploy
@@ -276,7 +273,7 @@ The approved mockup is at `firmware/luckfox/camd/web/mockup.html`. The productio
 ## 10. Out of scope (this spec)
 
 - **ESP32-C3 WiFi (ESP-Hosted-NG over SPI, kernel module built with the Luckfox SDK).** It is a separate spec once the hardware arrives. camd needs no change for it.
-- **Creating the p8 partition.** It is blocked on the card's real capacity (§7.4).
+- **Re-partitioning or replacing the SD card.** Not needed (§7.2).
 - **Authentication, HTTPS, multiple users.**
 - **A low-resolution preview stream.** It is not possible without a second encoder stream (§2).
 - **Audio.** The Mini A has no microphone.
