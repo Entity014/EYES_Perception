@@ -58,8 +58,7 @@ static void *run(void *arg) {
         wr_msg_t *m = w->head;
         w->head = m->next;
         if (!w->head) w->tail = NULL;
-        if (m->op == WR_DATA) w->queued -= m->len;
-        w->busy = 1;
+        w->busy = 1;                                    /* DATA stays counted in queued until written */
         pthread_mutex_unlock(&w->mu);
 
         size_t wrote = 0;
@@ -86,14 +85,21 @@ static void *run(void *arg) {
                 close(fd);
                 fd = -1;
                 int ifd = open(m->path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
-                if (ifd < 0 || write_all(ifd, (const uint8_t *)m->line, strlen(m->line)) != 0) fail(w, errno);
+                if (ifd < 0) {
+                    if (errno != ENOENT) fail(w, errno);    /* ENOENT: the session was deleted meanwhile */
+                } else if (write_all(ifd, (const uint8_t *)m->line, strlen(m->line)) != 0) {
+                    fail(w, errno);
+                }
                 if (ifd >= 0) { fdatasync(ifd); close(ifd); }
             }
         }
+        wr_op_t m_op = m->op;
+        size_t m_len = m->len;
         free(m->data);
         free(m);
 
         pthread_mutex_lock(&w->mu);
+        if (m_op == WR_DATA) w->queued -= m_len;
         w->written += wrote;
         w->busy = 0;
         pthread_cond_broadcast(&w->cv);                 /* wake writer_wait_idle */
@@ -199,6 +205,13 @@ size_t writer_queued(writer_t *w) {
     size_t q = w->queued;
     pthread_mutex_unlock(&w->mu);
     return q;
+}
+
+int writer_idle(writer_t *w) {
+    pthread_mutex_lock(&w->mu);
+    int idle = !w->head && !w->busy;
+    pthread_mutex_unlock(&w->mu);
+    return idle;
 }
 
 void writer_wait_idle(writer_t *w) {

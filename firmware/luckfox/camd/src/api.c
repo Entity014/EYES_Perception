@@ -251,10 +251,20 @@ static void h_delete(api_t *a, http_conn_t *c, const http_req_t *r, const char *
     char id[STORE_ID_LEN];
     int part;
     if (parse_target(rest, 0, id, &part) != 0) { send_error(c, 404, "not_found"); return; }
-    if (a->rec->state == REC_RECORDING && !strcmp(a->rec->id, id)) { send_error(c, 409, "recording"); return; }
-    int rc = part ? store_delete_part(a->rec->rec_dir, id, part) : store_delete_session(a->rec->rec_dir, id);
+    recorder_t *rec = a->rec;
+    if (rec->state == REC_RECORDING && !strcmp(rec->id, id)) { send_error(c, 409, "recording"); return; }
+    /* Not recording: anything the writer still holds belongs to the session that just stopped (its
+     * last fragments and CLOSE). While recording, the writer works on the live session only, which
+     * is refused above, so deleting older sessions stays possible. */
+    if (rec->state != REC_RECORDING && (writer_queued(&rec->writer) > 0 || !writer_idle(&rec->writer))) {
+        send_error(c, 409, "busy");
+        return;
+    }
+    int rc = part ? store_delete_part(rec->rec_dir, id, part) : store_delete_session(rec->rec_dir, id);
     if (rc != 0) { send_error(c, 404, "not_found"); return; }
-    refresh_used(a->rec);
+    refresh_used(rec);
+    if (rec->state == REC_IDLE && (rec->stop_reason == REC_STOP_DISK_FULL || rec->stop_reason == REC_STOP_QUOTA))
+        rec->stop_reason = REC_STOP_NONE;               /* space was freed: the stop no longer applies */
     http_respond(c, 200, "application/json", "{\"ok\":true}", 11);
 }
 

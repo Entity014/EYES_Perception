@@ -1,7 +1,8 @@
 /* SD-card writer thread (spec §3, §5.2): the only code that blocks on the card.
  * The main loop queues OPEN / DATA / CLOSE messages; the thread performs them in order,
  * calls fdatasync every sync_ms while a file is open, and on CLOSE syncs, closes and appends
- * a line to the session index. Errors are latched and read with writer_error(). */
+ * a line to the session index. Errors are latched and read with writer_error(); a CLOSE whose
+ * session folder was deleted meanwhile (index ENOENT) is not an error. */
 #pragma once
 #include <pthread.h>
 #include <stddef.h>
@@ -14,7 +15,7 @@ typedef struct {
     pthread_mutex_t mu;
     pthread_cond_t cv;          /* work available / queue drained */
     wr_msg_t *head, *tail;
-    size_t queued;              /* DATA bytes waiting */
+    size_t queued;              /* DATA bytes queued or being written (the in-flight buffer counts) */
     size_t max_queued;
     unsigned sync_ms;
     int busy;                   /* the thread is processing a message */
@@ -38,6 +39,8 @@ int writer_close(writer_t *w, const char *index_path, const char *index_line);
 
 int writer_error(writer_t *w);          /* errno of the first failure, 0 if none */
 void writer_clear_error(writer_t *w);
+/* DATA bytes not yet written: queued messages plus the buffer being written right now. */
 size_t writer_queued(writer_t *w);
+int writer_idle(writer_t *w);           /* 1 if nothing is queued and nothing is being processed */
 void writer_wait_idle(writer_t *w);     /* block until every queued message is done */
 void writer_hold(writer_t *w, int on);  /* tests only */

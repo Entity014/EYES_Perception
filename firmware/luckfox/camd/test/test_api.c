@@ -221,6 +221,64 @@ static void deletes_parts_and_sessions(void) {
     CHECK_EQ(rec.used, 0);
 }
 
+/* I1: a quota stop must not stick once space has been freed. */
+static void quota_stop_clears_after_delete(void) {
+    resp_t r = req("POST", "/api/record/start", NULL, NULL);
+    CHECK_EQ(r.status, 200);
+    free(r.body);
+    feed(0, 60);
+    CHECK_EQ(rec.state, REC_RECORDING);
+    char sid[STORE_ID_LEN];
+    snprintf(sid, sizeof sid, "%s", rec.id);
+    uint64_t max_used = rec.max_used;
+    rec.max_used = 1;                                    /* the card quota is reached mid-session */
+    feed(60, 120);
+    CHECK_EQ(rec.state, REC_IDLE);
+    r = req("GET", "/api/status", NULL, NULL);
+    CHECK(has(&r, "\"stop_reason\":\"quota\""));
+    free(r.body);
+    rec.max_used = max_used;
+    writer_wait_idle(&rec.writer);
+    char path[128];
+    snprintf(path, sizeof path, "/api/sessions/%s", sid);
+    r = req("DELETE", path, NULL, NULL);
+    CHECK_EQ(r.status, 200);
+    free(r.body);
+    r = req("GET", "/api/status", NULL, NULL);
+    CHECK(has(&r, "\"stop_reason\":\"\""));          /* space freed: no "Stopped: quota" any more */
+    free(r.body);
+}
+
+/* M1: deleting a session whose CLOSE is still queued is refused until the writer is done. */
+static void delete_waits_for_the_writer(void) {
+    resp_t r = req("POST", "/api/record/start", NULL, NULL);
+    CHECK_EQ(r.status, 200);
+    free(r.body);
+    feed(0, 60);
+    CHECK_EQ(rec.state, REC_RECORDING);
+    char sid[STORE_ID_LEN];
+    snprintf(sid, sizeof sid, "%s", rec.id);
+    writer_hold(&rec.writer, 1);                         /* a slow card */
+    rec_stop(&rec, 0);                                   /* CLOSE queued behind the hold */
+    CHECK(!writer_idle(&rec.writer));
+    char path[128];
+    snprintf(path, sizeof path, "/api/sessions/%s", sid);
+    r = req("DELETE", path, NULL, NULL);
+    CHECK_EQ(r.status, 409);
+    CHECK(has(&r, "\"error\":\"busy\""));
+    free(r.body);
+    writer_hold(&rec.writer, 0);
+    writer_wait_idle(&rec.writer);
+    CHECK(writer_idle(&rec.writer));
+    CHECK_EQ(writer_error(&rec.writer), 0);
+    r = req("DELETE", path, NULL, NULL);
+    CHECK_EQ(r.status, 200);
+    free(r.body);
+    r = req("GET", "/api/sessions", NULL, NULL);
+    CHECK_STR((const char *)r.body, "[]");
+    free(r.body);
+}
+
 static void setup(void) {
     fx_load();
     snprintf(rec_dir, sizeof rec_dir, "/tmp/camd-api-XXXXXX");
@@ -241,4 +299,5 @@ static void teardown(void) {
 }
 
 TEST_MAIN(setup(); RUN(status_and_start_guards); RUN(sets_clock_from_browser); RUN(records_lists_and_serves);
-          RUN(deletes_parts_and_sessions); teardown())
+          RUN(deletes_parts_and_sessions); RUN(quota_stop_clears_after_delete); RUN(delete_waits_for_the_writer);
+          teardown())

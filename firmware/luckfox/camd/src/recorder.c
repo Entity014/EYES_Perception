@@ -1,5 +1,6 @@
 #include "recorder.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -218,8 +219,9 @@ void rec_on_au(recorder_t *r, const au_t *au, const h264_params_t *p, uint64_t n
 
 void rec_tick(recorder_t *r, uint64_t now_ms) {
     (void)now_ms;
-    if (r->state != REC_IDLE && writer_error(&r->writer)) {
-        r->stop_reason = REC_STOP_WRITE_ERROR;
+    int err = r->state != REC_IDLE ? writer_error(&r->writer) : 0;
+    if (err) {
+        r->stop_reason = err == ENOSPC || err == EDQUOT ? REC_STOP_DISK_FULL : REC_STOP_WRITE_ERROR;
         r->nframes = 0;
         r->gop_len = 0;
         if (r->state == REC_RECORDING) close_part(r);

@@ -3,6 +3,7 @@
 #include "recorder.h"
 #include "config.h"
 
+#include <errno.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -206,6 +207,24 @@ static void write_errors_stop_recording(void) {
     rec_free(&r);
 }
 
+/* M3: a full card is reported as disk_full, not as a generic write error. */
+static void enospc_is_disk_full(void) {
+    recorder_t r;
+    CHECK_EQ(rec_init(&r, rec, 300, 0, 1000, free_fn, REC_QUEUE_MAX), 0);
+    rec_start(&r, -1, 0);
+    feed(&r, &fx_params, 0, 31);
+    CHECK_EQ(r.state, REC_RECORDING);
+    writer_wait_idle(&r.writer);
+    pthread_mutex_lock(&r.writer.mu);
+    r.writer.error = ENOSPC;                            /* what write() returns on a full card */
+    pthread_mutex_unlock(&r.writer.mu);
+    rec_tick(&r, 0);
+    CHECK_EQ(r.state, REC_IDLE);
+    CHECK_EQ(r.stop_reason, REC_STOP_DISK_FULL);
+    rec_free(&r);
+    wipe();
+}
+
 static void rejects_overlong_rec_dir(void) {
     recorder_t r;
     char dir[CFG_REC_DIR_MAX + 2];
@@ -219,5 +238,5 @@ TEST_MAIN(fx_load(); snprintf(rec, sizeof rec, "/tmp/camd-rec-XXXXXX"); if (!mkd
           RUN(starts_at_keyframe_rotates_and_joins); RUN(stop_mid_gop_keeps_partial_gop);
           RUN(new_parameters_start_a_new_session); RUN(back_to_back_sessions_get_distinct_numbers);
           RUN(full_queue_drops_gops_but_file_stays_valid);
-          RUN(space_guards); RUN(write_errors_stop_recording);
+          RUN(space_guards); RUN(write_errors_stop_recording); RUN(enospc_is_disk_full);
           RUN(rejects_overlong_rec_dir); rmdir(rec); fx_free())
