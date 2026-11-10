@@ -768,10 +768,9 @@ dialog .btn.solid-danger { background: var(--tally); color: var(--tally-ink); bo
     $('meter').setAttribute('aria-valuenow', String(Math.round(used / 1e6)));
     $('meter').setAttribute('aria-valuemax', String(Math.round(cap / 1e6)));
     $('storeUsed').textContent = `${fmtSize(used)} of ${fmtSize(cap)} used`;
-    const bps = Math.max(s.bitrate_kbps, 300) * 125;          /* bytes per second, floor 0.3 Mbps */
-    const hours = left / bps / 3600;
-    $('storeLeft').textContent = left <= 0 ? 'No recording time left'
-      : `About ${Math.floor(hours)} h ${Math.round((hours % 1) * 60)} min of recording left`;
+    /* No time-left estimate: the bitrate swings with the scene, so any estimate jumps (user decision). */
+    $('storeLeft').hidden = left > 0;
+    $('storeLeft').textContent = left > 0 ? '' : 'No recording space left';
     body.dataset.space = left <= 0 ? 'full'                   /* from bytes only: a past stop must not stick */
       : left < Math.min(cap * 0.1, 500e6) ? 'low' : 'ok';
     tick();

@@ -259,10 +259,10 @@ The approved mockup is at `firmware/luckfox/camd/web/mockup.html`. The productio
 | Visual concept | A camera monitor, not a dashboard. The one bold element is a **broadcast-style red tally frame** around the live view while recording, with `REC hh:mm:ss`. Everything else is quiet. |
 | Type | JetBrains Mono for everything (subset, inlined). The UI is English only. |
 | Colour | Cool aluminium greys with tally red. Light and dark themes follow the system. A two-state theme toggle in the header lets the user override it (§9.1). |
-| Layout | Phone: one column. Tablet portrait (≥ 720 px): live view on top, then two columns. Landscape tablet and desktop (≥ 1024 px, 4:3 or wider, height ≥ 600 px): a full-viewport app with live view and status on the left and record/storage/recordings on the right; both columns end on the same line and the recordings list scrolls inside its panel with a thin themed scrollbar. |
+| Layout | Phone: one column. Tablet portrait (≥ 720 px): live view on top, then two columns. Landscape tablet and desktop (≥ 1024 px, 4:3 or wider, height ≥ 600 px): a full-viewport app with live view and status on the left and record/storage/recordings on the right; both columns end on the same line and the recordings list scrolls inside its panel with a thin themed scrollbar. The storage panel shows the meter and "X of Y used"; it says "No recording space left" only when the quota or card is full (no time-left estimate: the bitrate varies with the scene). |
 | Recordings | One row per session showing start time, total length, size and part count. Actions: Play, Download all, Delete. A disclosure opens the list of parts, each with Play, Download and Delete icon buttons that have accessible labels. The session being recorded is open by default and shows a "Recording" badge. |
 | Dialogs | Native `<dialog>` opened with `showModal()`, because invoker commands need Safari 26.2. The delete confirmation focuses Cancel. The player is a dialog too. |
-| Extras | Rule-of-thirds grid toggle on the live view. "About N h M min of recording left" estimate. Live delay readout. |
+| Extras | Rule-of-thirds grid toggle on the live view. Live delay readout. |
 | Browser support | Chrome/Edge/Firefox (current), Safari/iOS 17.1+. Dark mode uses `prefers-color-scheme` and custom properties, not `light-dark()`, which needs Safari 17.5. |
 
 ### 9.1 Theme toggle
