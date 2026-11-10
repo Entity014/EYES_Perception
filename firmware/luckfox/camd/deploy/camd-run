@@ -1,0 +1,5 @@
+#!/bin/sh
+# Started by /etc/inittab (::respawn:/usr/bin/camd-run); init starts it again when it exits.
+# camd's messages go to syslog: /var/log/messages (RAM, rotated by syslogd).
+/usr/bin/camd -c /userdata/camd.conf 2>&1 | logger -t camd
+sleep 2   # a camd that exits at once (bad config) must not spin the CPU in a respawn loop

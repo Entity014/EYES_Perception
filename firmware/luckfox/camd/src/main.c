@@ -3,6 +3,7 @@
  * usage: camd [-c /userdata/camd.conf] [key=value ...]
  * Command-line key=value pairs override the config file (see config.h). */
 #include <errno.h>
+#include <malloc.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -150,6 +151,13 @@ static void update_stats(app_t *a, uint64_t now) {
 }
 
 int main(int argc, char **argv) {
+#if defined(__GLIBC__) && !defined(__SANITIZE_ADDRESS__)
+    /* GOP buffers (up to 1 MiB) and other big blocks come from mmap and go back to the kernel on
+     * free; the writer thread shares the main arena. Keeps RSS near the working set (spec A7). */
+    mallopt(M_ARENA_MAX, 1);
+    mallopt(M_MMAP_THRESHOLD, 64 * 1024);
+    mallopt(M_TRIM_THRESHOLD, 128 * 1024);
+#endif
     app_t *a = &app;
     cfg_defaults(&a->cfg);
     const char *conf = "/userdata/camd.conf";

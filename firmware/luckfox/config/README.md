@@ -24,3 +24,22 @@ cd / && setsid /oem/usr/bin/rkipc -a /oem/usr/share/iqfiles >/tmp/rkipc.log 2>&1
 ```
 
 `[user.0] password` is the stock default (`admin`, base64-encoded), not a secret.
+
+## camd on the board
+
+`make deploy` (in `firmware/luckfox/camd/`) installs:
+
+| Board path | From | Notes |
+|---|---|---|
+| `/usr/bin/camd` | `build/camd-arm` | static ARMv7 binary |
+| `/usr/bin/camd-run` | `camd/deploy/camd-run` | wrapper; logs to syslog with tag `camd` (`/var/log/messages`) |
+| `/userdata/camd.conf` | `camd/deploy/camd.conf` | settings, spec §8.3 |
+| `/etc/inittab` line `::respawn:/usr/bin/camd-run` | `camd/deploy/install.sh` | added once; backup at `/etc/inittab.before-camd` |
+
+camd starts at boot after the rc scripts, retries RTSP until rkipc is up, and is restarted by init if it exits.
+
+- **Restart camd:** `killall camd`.
+- **Stop it for good:** remove the inittab line, then `kill -HUP 1; killall camd`.
+- **Logs:** `grep camd /var/log/messages`.
+
+`make deploy-rkipc` pushes `userdata/rkipc.ini` and `oem/RkLunch.sh` and restarts rkipc in the safe order. `make restart-rkipc` restarts rkipc only.

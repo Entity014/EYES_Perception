@@ -15,7 +15,7 @@ LIB_SRC := $(filter-out src/main.c,$(wildcard src/*.c))
 TESTS   := $(patsubst test/%.c,$(BUILD)/%,$(wildcard test/test_*.c))
 TEST_HELPERS := $(wildcard test/annexb.c test/fixture.c)
 
-.PHONY: all test host arm arm-smoke clean
+.PHONY: all test host arm arm-smoke clean deploy deploy-rkipc restart-rkipc
 all: test
 
 $(BUILD):
@@ -44,3 +44,25 @@ $(BUILD)/arm_smoke: tools/arm_smoke.c | $(BUILD)
 
 clean:
 	rm -rf $(BUILD)
+
+# ---- board (spec §8.4) ----
+BOARD ?= root@172.32.0.93
+SSH   ?= ssh -o ConnectTimeout=5
+SCP   ?= scp -O -o ConnectTimeout=5
+
+# Binary, wrapper, config and (once) the inittab respawn line; restarts camd (stops a recording).
+deploy: $(BUILD)/camd-arm
+	$(SCP) $(BUILD)/camd-arm $(BOARD):/usr/bin/camd.new
+	$(SCP) deploy/camd-run $(BOARD):/usr/bin/camd-run
+	$(SCP) deploy/camd.conf $(BOARD):/userdata/camd.conf
+	$(SSH) $(BOARD) 'sh -s' < deploy/install.sh
+
+# Push the known-good rkipc baseline and restart rkipc in the safe order.
+deploy-rkipc:
+	$(SCP) ../config/userdata/rkipc.ini $(BOARD):/tmp/rkipc.ini.new
+	$(SCP) ../config/oem/RkLunch.sh $(BOARD):/tmp/RkLunch.sh.new
+	$(SSH) $(BOARD) 'sh -s' < deploy/rkipc-restart.sh
+
+# Restart rkipc without changing its files (acceptance A10).
+restart-rkipc:
+	$(SSH) $(BOARD) 'sh -s' < deploy/rkipc-restart.sh
