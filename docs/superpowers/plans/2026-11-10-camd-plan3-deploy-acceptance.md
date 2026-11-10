@@ -8,7 +8,7 @@
 - **Code changes (Tasks 1–3):**
   - stop never blocks the loop on a stalled card;
   - glibc malloc settings that keep RSS near the working set;
-  - a stable "recording time left" estimate.
+  - removing the "recording time left" estimate (user decision).
 - **Board and tooling (Tasks 2 and 4):**
   - an inittab `::respawn:` wrapper and `make deploy`;
   - a load tool (3 WebSocket viewers, a download and RSS/CPU sampling);
@@ -60,14 +60,13 @@
 | `src/storage.h` | 1 | correct the `store_repair_index` comment |
 | `test/test_api.c` | 1 | stalled-card stop test |
 | `deploy/camd.conf`, `deploy/camd-run`, `deploy/install.sh`, `deploy/rkipc-restart.sh` | 2 | board install and boot |
-| `Makefile` | 2, 3 | `deploy`, `deploy-rkipc`, `restart-rkipc`, `web-test` |
+| `Makefile` | 2 | `deploy`, `deploy-rkipc`, `restart-rkipc` |
 | `../config/README.md` | 2 | how camd is installed and started on the board |
-| `web/index.html` | 3 | stable recording-time-left estimate |
-| `tools/test_estimate.mjs` | 3 | unit test of the estimate functions |
+| `web/index.html` | 3 | remove the recording-time-left estimate |
 | `tools/load_check.py` | 4 | viewers + download + RSS/CPU sampling with pass/fail |
 | `tools/cdp_ui_check.mjs` | 4 | theme toggle, Grid toggle, layouts at phone/tablet/desktop |
 | `ACCEPTANCE.md` | 5, 6, 7 | A1–A10 results |
-| spec `§9` Extras line | 3 | describe the estimate |
+| spec `§9` Extras/Layout rows | 3 | estimate removed |
 
 ---
 
@@ -481,105 +480,27 @@ git commit -m "feat(camd): make deploy with inittab respawn, rkipc restart targe
 
 ---
 
-### Task 3: A stable "recording time left" estimate
+### Task 3: Remove the "recording time left" estimate
 
-The user saw `About 33 h 5 min of recording left` swing up and down. The cause: the page divides the free bytes by the **live bitrate of the last second**. H.264 at this rkipc setting uses 0.2–2 Mbps depending on how much the scene moves (180–350 kbps was measured on a still scene). The fix has three parts:
-- use the average bitrate of what has actually been recorded;
-- fall back to a slowly smoothed live bitrate when there is less than 1 min of recordings;
-- round the text, so it changes in steps instead of every poll.
-
-This also fixes a rounding bug where the old formula could print `60 min`.
+The user saw `About 33 h 5 min of recording left` swing up and down, then later `About 31 h 52 min`. The cause: the page divides the free bytes by the live bitrate of the last second, and H.264 here uses 0.2–2 Mbps depending on how much the scene moves. **User decision (2026-11-10): do not show the estimate at all.**
+- The storage panel keeps the meter and the `X of Y used` line.
+- The line under it (`#storeLeft`) is hidden while there is space.
+- When no space is left, the line shows `No recording space left`. That is a fact, not an estimate, and it explains why Record is disabled.
 
 **Files:**
-- Modify: `web/index.html` (estimate block in the script, the `bps`/`storeLeft` lines in `renderStatus`)
-- Create: `tools/test_estimate.mjs`
-- Modify: `Makefile` (`web-test` target)
+- Modify: `web/index.html` (the `bps`/`hours`/`storeLeft` lines in `renderStatus`)
 - Modify: spec `docs/superpowers/specs/2026-11-09-luckfox-camd-design.md` §9 table, row "Extras"
 
 **Interfaces:**
-- Consumes: `/api/status` fields `bitrate_kbps`; the page's `sessions` array (from `/api/sessions`, items `{bytes, duration_ms, recording}`). `sessions` is declared with `let` before the first `pollStatus()` call, so `renderStatus` may read it.
-- Produces: the page functions `smoothBps(prevBps, kbps)`, `recordedBps(list)` and `leftText(leftBytes, bps)`, between the markers `/* <estimate> */` and `/* </estimate> */`.
+- Consumes: the existing `left` value in `renderStatus` (bytes left, already clamped at 0) and the element `#storeLeft`.
+- Produces: `#storeLeft` is `hidden` when `left > 0`; otherwise it is visible with the text `No recording space left`. Task 4's UI check relies on this.
 
-- [ ] **Step 1: Write the failing test** — create `tools/test_estimate.mjs`:
+- [ ] **Step 1: Check the current text is there (it is the "failing test")**
 
-```js
-// Unit test for the "recording time left" functions in web/index.html (between the <estimate> markers).
-// usage: node tools/test_estimate.mjs web/index.html
-import { readFileSync } from 'node:fs';
-const src = readFileSync(process.argv[2] || 'web/index.html', 'utf8');
-const m = src.match(/\/\* <estimate> \*\/([\s\S]*?)\/\* <\/estimate> \*\//);
-if (!m) { console.error('FAIL: no <estimate> block in index.html'); process.exit(1); }
-const { smoothBps, recordedBps, leftText } = new Function(`${m[1]}; return { smoothBps, recordedBps, leftText };`)();
-let failed = 0, run = 0;
-const eq = (got, want, what) => { run++; if (got !== want) { failed++; console.error(`FAIL ${what}: got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`); } };
+Run: `grep -c "of recording left" web/index.html`
+Expected: `1`.
 
-// leftText: rounding steps, no "60 min", h-only and min-only forms
-eq(leftText(0, 1000), 'No recording time left', 'empty');
-eq(leftText(30 * 1000, 1000), 'Less than 1 min of recording left', 'under a minute');
-eq(leftText(45.4 * 60 * 1000, 1000), 'About 45 min of recording left', 'minutes');
-eq(leftText(59.7 * 60 * 1000, 1000), 'About 1 h of recording left', '59.7 min rounds to 1 h, never "60 min"');
-eq(leftText(95 * 60 * 1000, 1000), 'About 1 h 40 min of recording left', '10-min steps under 10 h');
-eq(leftText(33.08 * 3600 * 1000, 1000), 'About 33 h of recording left', '30-min steps from 10 h');
-eq(leftText(33.3 * 3600 * 1000, 1000), 'About 33 h 30 min of recording left', '30-min step up');
-
-// recordedBps: finished sessions only, needs >= 60 s, bytes per second
-eq(recordedBps([]), 0, 'no recordings');
-eq(recordedBps([{ bytes: 1e6, duration_ms: 30000, recording: false }]), 0, 'under 60 s is not enough');
-eq(recordedBps([{ bytes: 6e6, duration_ms: 60000, recording: false }, { bytes: 9e9, duration_ms: 1000, recording: true }]),
-   100000, 'ignores the session being recorded');
-
-// smoothBps: first value taken as is (floored at 0.3 Mbps), then moves 1/15 of the way per poll
-eq(smoothBps(0, 2000), 250000, 'first sample');
-eq(smoothBps(0, 100), 37500, 'floor 0.3 Mbps');
-eq(smoothBps(250000, 300), 250000 + (37500 - 250000) / 15, 'one poll moves 1/15');
-
-console.error(`${run} checks, ${failed} failed`);
-process.exit(failed ? 1 : 0);
-```
-
-Append to `Makefile`:
-
-```make
-web-test:
-	node tools/test_estimate.mjs web/index.html
-
-.PHONY: web-test
-```
-
-(If `.PHONY` already lists names, add `web-test` there instead.)
-
-Run: `make web-test`
-Expected: `FAIL: no <estimate> block in index.html`, exit 1.
-
-- [ ] **Step 2: Implement** — in `web/index.html`, put this block directly before `function renderStatus() {`:
-
-```js
-  /* <estimate> recording time left. The live bitrate swings 0.2–2 Mbps with the scene, so the
-     estimate uses the average of what was actually recorded, and only falls back to a slowly
-     smoothed live bitrate (about 30 s at one status poll every 2 s) while there is too little. */
-  function smoothBps(prev, kbps) {
-    const x = Math.max(kbps, 300) * 125;                    /* bytes per second, floor 0.3 Mbps */
-    return prev ? prev + (x - prev) / 15 : x;
-  }
-  function recordedBps(list) {
-    let bytes = 0, ms = 0;
-    for (const s of list) if (!s.recording) { bytes += s.bytes; ms += s.duration_ms; }
-    return ms >= 60000 ? bytes * 1000 / ms : 0;
-  }
-  function leftText(left, bps) {
-    if (left <= 0) return 'No recording time left';
-    const min = left / bps / 60;
-    if (min < 1) return 'Less than 1 min of recording left';
-    const step = min >= 600 ? 30 : min >= 60 ? 10 : 1;     /* the text changes in steps, not every poll */
-    const m = Math.round(min / step) * step;
-    const h = Math.floor(m / 60), r = m % 60;
-    return `About ${h ? `${h} h` : ''}${h && r ? ' ' : ''}${r ? `${r} min` : ''} of recording left`;
-  }
-  /* </estimate> */
-  let liveBps = 0;
-```
-
-In `renderStatus`, replace these four lines:
+- [ ] **Step 2: Implement** — in `renderStatus` in `web/index.html`, replace these four lines:
 
 ```js
     const bps = Math.max(s.bitrate_kbps, 300) * 125;          /* bytes per second, floor 0.3 Mbps */
@@ -591,30 +512,31 @@ In `renderStatus`, replace these four lines:
 with:
 
 ```js
-    liveBps = smoothBps(liveBps, s.bitrate_kbps);
-    $('storeLeft').textContent = leftText(left, recordedBps(sessions) || liveBps);
+    /* No time-left estimate: the bitrate swings with the scene, so any estimate jumps (user decision). */
+    $('storeLeft').hidden = left > 0;
+    $('storeLeft').textContent = left > 0 ? '' : 'No recording space left';
 ```
+
+Search `web/index.html` for other uses of `storeLeft` or of the old texts (`grep -n "storeLeft\|recording time left\|of recording left" web/index.html`). Only the element itself and these two lines may remain.
 
 - [ ] **Step 3: Run and check**
 
-Run: `make web-test`
-Expected: `13 checks, 0 failed`.
+Run: `grep -c "of recording left" web/index.html`
+Expected: `0`.
 
 Run: `node -e "const s=require('fs').readFileSync('web/index.html','utf8');for(const m of s.matchAll(/<script>([\s\S]*?)<\/script>/g)) new Function(m[1]);console.log('syntax ok')"`
 Expected: `syntax ok`.
 
 Run: `make test 2>&1 | grep -E "failed" | grep -v " 0 failed"; make host arm 2>&1 | grep -iE "warning|error"`
-Expected: no output. The page is embedded in the binary, so the build must still succeed.
+Expected: no output.
 
-- [ ] **Step 4: Update the spec** — in the §9 table row `| Extras |`, replace `"About N h M min of recording left" estimate.` with:
-
-`"About N h M min of recording left": free bytes over the average bitrate of finished recordings (a smoothed live bitrate until there is 1 min of them), rounded to 1/10/30-min steps.`
+- [ ] **Step 4: Update the spec** — in the §9 table row `| Extras |`, delete the sentence `"About N h M min of recording left" estimate.` Then add one sentence to the end of the "Layout" row: `The storage panel shows the meter and "X of Y used"; it says "No recording space left" only when the quota or card is full (no time-left estimate: the bitrate varies with the scene).`
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add web/index.html tools/test_estimate.mjs Makefile ../../../docs/superpowers/specs/2026-11-09-luckfox-camd-design.md
-git commit -m "fix(camd): recording-time-left uses the recorded bitrate and rounds, so it no longer swings"
+git add web/index.html ../../../docs/superpowers/specs/2026-11-09-luckfox-camd-design.md
+git commit -m "fix(camd): drop the recording-time-left estimate, show only when space has run out"
 ```
 
 ---
@@ -629,7 +551,7 @@ git commit -m "fix(camd): recording-time-left uses the recorded bitrate and roun
   - `GET /live`, a WebSocket that sends a JSON text `{"type":"meta",...}`, then a binary init segment (`ftyp`), then binary one-frame fragments (`moof` at bytes 4–8);
   - `HUB_MAX_CLIENTS 3`;
   - `/api/status`, `/api/record/start` and `/api/record/stop`;
-  - the page element ids `themeBtn`, `gridBtn`, `thirds`, `files`, plus the classes `.stage` and `.side` (desktop layout ≥ 1024 px).
+  - the page element ids `themeBtn`, `gridBtn`, `thirds`, `files`, `storeLeft` (Task 3), plus the classes `.stage` and `.side` (desktop layout ≥ 1024 px).
 - Produces:
   - `python3 tools/load_check.py --host H [--port P] [--viewers N] [--seconds S] [--record] [--download PATH] [--sample ssh:USER@HOST|local]`. It prints a report and `RESULT PASS` or `RESULT FAIL`, and exits 0 or 1.
   - `node --experimental-websocket tools/cdp_ui_check.mjs <devtools-port> <url> <screenshot-prefix>`. It prints one line per check, `PASS name` or `FAIL name: detail`, and exits 0 or 1.
@@ -841,6 +763,8 @@ for (const [name, w, h, mobile] of sizes) {
     check('desktop: full viewport, page does not scroll', m.sh <= m.ih + 1, m);
     check('desktop: both columns end on the same line', m.stage !== undefined && Math.abs(m.stage - m.side) <= 2, m);
     check('desktop: recordings scroll inside their panel', ['auto', 'scroll'].includes(m.filesOverflow), m);
+    const sl = await ev(`(() => { const e = document.getElementById('storeLeft'); return { hidden: e.hidden, text: e.textContent, space: document.body.dataset.space }; })()`);
+    check('storage: no time-left estimate while there is space', sl.space === 'full' ? !sl.hidden : sl.hidden && !/recording left/.test(sl.text), sl);
   }
   const shot = await call('Page.captureScreenshot', { format: 'png' });
   writeFileSync(`${prefix}-${name}.png`, Buffer.from(shot.data, 'base64'));
