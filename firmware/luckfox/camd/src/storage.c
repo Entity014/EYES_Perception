@@ -130,7 +130,10 @@ static int cmp_part(const void *a, const void *b) {
     return ((const store_part_t *)a)->n - ((const store_part_t *)b)->n;
 }
 
-static int load_session(const char *rec_dir, const char *id, const store_active_t *active, store_session_t *out) {
+/* probe: measure parts that have no index line (crash-cut). Only the listing does; deleting, joining and
+ * counting bytes never walk part files. */
+static int load_session(const char *rec_dir, const char *id, const store_active_t *active, int probe,
+                        store_session_t *out) {
     memset(out, 0, sizeof *out);
     snprintf(out->id, sizeof out->id, "%s", id);
     out->seq = atoi(id);
@@ -169,9 +172,11 @@ static int load_session(const char *rec_dir, const char *id, const store_active_
             p->duration_ms = active->duration_ms;
         } else if (dur[n] != UINT32_MAX) {
             p->duration_ms = dur[n];
-        } else {                                        /* closed by a crash: measure what is playable */
+        } else if (probe) {                             /* closed by a crash: measure what is playable */
             uint64_t il, ticks = 0;
-            p->duration_ms = fmp4_probe_file(path, &il, &ticks) == 0 ? (uint32_t)(ticks / 90) : 0;
+            p->duration_ms = fmp4_probe_file(path, &il, &ticks, NULL) == 0 ? (uint32_t)(ticks / 90) : 0;
+        } else {
+            p->duration_ms = 0;
         }
         out->bytes += p->bytes;
         out->duration_ms += p->duration_ms;
@@ -186,7 +191,8 @@ static int cmp_session(const void *a, const void *b) {
     return ((const store_session_t *)b)->seq - ((const store_session_t *)a)->seq;   /* newest first */
 }
 
-int store_list(const char *rec_dir, const store_active_t *active, store_session_t **out, size_t *n) {
+static int list_sessions(const char *rec_dir, const store_active_t *active, int probe, store_session_t **out,
+                         size_t *n) {
     *out = NULL;
     *n = 0;
     DIR *d = opendir(rec_dir);
@@ -196,7 +202,7 @@ int store_list(const char *rec_dir, const store_active_t *active, store_session_
     while ((e = readdir(d)) != NULL) {
         if (!store_valid_id(e->d_name)) continue;
         store_session_t s;
-        if (load_session(rec_dir, e->d_name, active, &s) != 0) continue;
+        if (load_session(rec_dir, e->d_name, active, probe, &s) != 0) continue;
         if (s.nparts == 0 && !(active && active->id && !strcmp(active->id, s.id))) { free(s.parts); continue; }
         if (*n == cap) {
             cap = cap ? cap * 2 : 16;
@@ -208,6 +214,19 @@ int store_list(const char *rec_dir, const store_active_t *active, store_session_
     }
     closedir(d);
     if (*n) qsort(*out, *n, sizeof **out, cmp_session);
+    return 0;
+}
+
+int store_list(const char *rec_dir, const store_active_t *active, store_session_t **out, size_t *n) {
+    return list_sessions(rec_dir, active, 1, out, n);
+}
+
+int store_used_bytes(const char *rec_dir, uint64_t *out) {
+    store_session_t *s;
+    size_t n;
+    if (list_sessions(rec_dir, NULL, 0, &s, &n) != 0) return -1;
+    *out = store_total_bytes(s, n);
+    store_list_free(s, n);
     return 0;
 }
 
@@ -230,24 +249,80 @@ int store_concat(const char *rec_dir, const char *id, extent_t **ext, size_t *n,
     *total = 0;
     if (!store_valid_id(id)) return -1;
     store_session_t s;
-    if (load_session(rec_dir, id, NULL, &s) != 0 || s.nparts == 0) { free(s.parts); return -1; }
+    if (load_session(rec_dir, id, NULL, 0, &s) != 0 || s.nparts == 0) { free(s.parts); return -1; }
     *ext = calloc(s.nparts, sizeof **ext);
     if (!*ext) { free(s.parts); return -1; }
+    size_t k = 0;
     for (size_t i = 0; i < s.nparts; i++) {
-        extent_t *e = &(*ext)[i];
-        uint64_t init_len = 0;
-        if (store_part_path(e->path, sizeof e->path, rec_dir, id, s.parts[i].n) != 0 ||
-            fmp4_probe_file(e->path, &init_len, NULL) != 0) {
-            free(*ext); *ext = NULL; free(s.parts);
-            return -1;
-        }
-        e->off = i == 0 ? 0 : init_len;               /* later parts: fragments only */
-        e->len = s.parts[i].bytes - e->off;
+        extent_t *e = &(*ext)[k];
+        uint64_t init_len = 0, end = 0;
+        if (store_part_path(e->path, sizeof e->path, rec_dir, id, s.parts[i].n) != 0) continue;
+        /* Every part before the last was synced and closed before the next one was opened, so only
+         * the last can end in a torn fragment: only it gets the full box walk. */
+        int last = i + 1 == s.nparts;
+        if (fmp4_probe_file(e->path, &init_len, NULL, last ? &end : NULL) != 0) continue;   /* crash-cut init */
+        if (!last) end = s.parts[i].bytes;
+        e->off = k == 0 ? 0 : init_len;               /* later parts: fragments only */
+        if (end <= e->off) continue;                  /* a later part with no complete fragment */
+        e->len = end - e->off;
         *total += e->len;
+        k++;
     }
-    *n = s.nparts;
     free(s.parts);
+    if (k == 0) { free(*ext); *ext = NULL; *total = 0; return -1; }
+    *n = k;
     return 0;
+}
+
+/* ---------- index repair ---------- */
+
+/* Give every part of one session an index line, probing the ones that have none. Returns lines added. */
+static int repair_session(const char *rec_dir, const char *id) {
+    store_session_t s;
+    if (load_session(rec_dir, id, NULL, 0, &s) != 0) return 0;
+    uint32_t *dur = malloc((STORE_MAX_PARTS + 1) * sizeof *dur);
+    if (!dur) { free(s.parts); return 0; }
+    read_index(rec_dir, id, dur);
+    int added = 0;
+    for (size_t i = 0; i < s.nparts; i++) {
+        int pn = s.parts[i].n;
+        if (dur[pn] != UINT32_MAX) continue;
+        char path[EXTENT_PATH_MAX];
+        uint64_t il, ticks = 0;
+        if (store_part_path(path, sizeof path, rec_dir, id, pn) != 0) continue;
+        dur[pn] = fmp4_probe_file(path, &il, &ticks, NULL) == 0 ? (uint32_t)(ticks / 90) : 0;
+        added++;
+    }
+    free(s.parts);
+    if (added) {                                      /* rewrite whole: drops a torn last line too */
+        char path[EXTENT_PATH_MAX], tmp[EXTENT_PATH_MAX + 8];
+        FILE *out = NULL;
+        if (store_index_path(path, sizeof path, rec_dir, id) == 0) {
+            snprintf(tmp, sizeof tmp, "%s.tmp", path);
+            out = fopen(tmp, "w");
+        }
+        if (!out) { free(dur); return 0; }
+        for (int pn = 1; pn <= STORE_MAX_PARTS; pn++)
+            if (dur[pn] != UINT32_MAX) fprintf(out, "%03d %u\n", pn, dur[pn]);
+        int ok = fflush(out) == 0 && fdatasync(fileno(out)) == 0;
+        if (fclose(out) != 0) ok = 0;
+        if (!ok || rename(tmp, path) != 0) { unlink(tmp); added = 0; }
+    }
+    free(dur);
+    return added;
+}
+
+int store_repair_index(const char *rec_dir, const char *skip_id) {
+    DIR *d = opendir(rec_dir);
+    if (!d) return 0;
+    int added = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        if (!store_valid_id(e->d_name) || (skip_id && !strcmp(skip_id, e->d_name))) continue;
+        added += repair_session(rec_dir, e->d_name);
+    }
+    closedir(d);
+    return added;
 }
 
 /* ---------- deleting ---------- */
@@ -282,7 +357,7 @@ int store_delete_part(const char *rec_dir, const char *id, int n) {
     if (store_part_path(path, sizeof path, rec_dir, id, n) != 0 || unlink(path) != 0) return -1;
     remove_index_entry(rec_dir, id, n);
     store_session_t s;
-    if (load_session(rec_dir, id, NULL, &s) == 0) {
+    if (load_session(rec_dir, id, NULL, 0, &s) == 0) {
         size_t left = s.nparts;
         free(s.parts);
         if (left == 0) remove_session_dir(rec_dir, id);
@@ -293,7 +368,7 @@ int store_delete_part(const char *rec_dir, const char *id, int n) {
 int store_delete_session(const char *rec_dir, const char *id) {
     if (!store_valid_id(id)) return -1;
     store_session_t s;
-    if (load_session(rec_dir, id, NULL, &s) != 0) return -1;
+    if (load_session(rec_dir, id, NULL, 0, &s) != 0) return -1;
     for (size_t i = 0; i < s.nparts; i++) {
         char path[EXTENT_PATH_MAX];
         if (store_part_path(path, sizeof path, rec_dir, id, s.parts[i].n) == 0) unlink(path);

@@ -178,6 +178,8 @@ int main(int argc, char **argv) {
         fprintf(stderr, "camd: cannot start the recorder\n");
         return 1;
     }
+    int repaired = store_repair_index(a->cfg.rec_dir, NULL);   /* crash-cut parts: probe once, not per listing */
+    if (repaired > 0) fprintf(stderr, "camd: indexed %d part(s) closed by a power cut\n", repaired);
     a->api = (api_t){ .cfg = &a->cfg, .rec = &a->rec, .wall_ms = wall_ms, .set_wall_ms = set_wall_ms };
     if (rtsp_client_init(&a->rtsp, a->cfg.rtsp_url, on_rtp, on_param, a) != 0) {
         fprintf(stderr, "camd: bad rtsp_url '%s' (numeric IPv4 only)\n", a->cfg.rtsp_url);

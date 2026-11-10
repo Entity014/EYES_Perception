@@ -25,9 +25,7 @@ int rec_init(recorder_t *r, const char *rec_dir, int segment_sec, int min_free_m
     r->free_bytes = free_fn ? free_fn : statvfs_free;
     r->gop = malloc(REC_GOP_MAX);
     if (!r->gop) return -1;
-    store_session_t *s;
-    size_t n;
-    if (store_list(rec_dir, NULL, &s, &n) == 0) { r->used = store_total_bytes(s, n); store_list_free(s, n); }
+    store_used_bytes(rec_dir, &r->used);               /* stays 0 if rec_dir is unreadable */
     return writer_start(&r->writer, queue_max, REC_SYNC_MS);
 }
 

@@ -140,21 +140,32 @@ static void probes_init_length_and_playable_duration(void) {
     size_t len = write_part(buf, cap, 0, nsamples, &seq, &dts, &init_len);
     save("build/fmp4_probe.mp4", buf, len);
     uint64_t il = 0, dur = 0;
-    CHECK_EQ(fmp4_probe_file("build/fmp4_probe.mp4", &il, &dur), 0);
+    CHECK_EQ(fmp4_probe_file("build/fmp4_probe.mp4", &il, &dur, NULL), 0);
     CHECK_EQ(il, init_len);
     CHECK_EQ(dur, 120 * 3000);
     il = 0;
-    CHECK_EQ(fmp4_probe_file("build/fmp4_probe.mp4", &il, NULL), 0);   /* init only */
+    CHECK_EQ(fmp4_probe_file("build/fmp4_probe.mp4", &il, NULL, NULL), 0);   /* init only */
     CHECK_EQ(il, init_len);
     save("build/fmp4_cut.mp4", buf, len - 100);         /* power cut inside the last mdat */
-    CHECK_EQ(fmp4_probe_file("build/fmp4_cut.mp4", &il, &dur), 0);
+    CHECK_EQ(fmp4_probe_file("build/fmp4_cut.mp4", &il, &dur, NULL), 0);
     CHECK_EQ(dur, 90 * 3000);                           /* three complete GOP fragments */
+    uint64_t end = 0, end_full = 0;
+    CHECK_EQ(fmp4_probe_file("build/fmp4_probe.mp4", &il, NULL, &end_full), 0);
+    CHECK_EQ(end_full, len);                            /* complete file: playable to the last byte */
+    CHECK_EQ(fmp4_probe_file("build/fmp4_cut.mp4", &il, NULL, &end), 0);
+    CHECK(end > init_len && end < len - 100);           /* stops before the torn fragment */
+    save("build/fmp4_trimmed.mp4", buf, (size_t)end);
+    uint64_t end2 = 0;
+    CHECK_EQ(fmp4_probe_file("build/fmp4_trimmed.mp4", &il, &dur, &end2), 0);
+    CHECK_EQ(dur, 90 * 3000);                           /* nothing playable was cut away */
+    CHECK_EQ(end2, end);
     save("build/fmp4_initonly.mp4", buf, init_len);
-    CHECK_EQ(fmp4_probe_file("build/fmp4_initonly.mp4", &il, &dur), 0);
+    CHECK_EQ(fmp4_probe_file("build/fmp4_initonly.mp4", &il, &dur, &end), 0);
     CHECK_EQ(dur, 0);
+    CHECK_EQ(end, init_len);                            /* no fragment: the init alone */
     save("build/fmp4_garbage.mp4", (const uint8_t *)"not an mp4 at all", 17);
-    CHECK_EQ(fmp4_probe_file("build/fmp4_garbage.mp4", &il, &dur), -1);
-    CHECK_EQ(fmp4_probe_file("build/does-not-exist.mp4", &il, &dur), -1);
+    CHECK_EQ(fmp4_probe_file("build/fmp4_garbage.mp4", &il, &dur, NULL), -1);
+    CHECK_EQ(fmp4_probe_file("build/does-not-exist.mp4", &il, &dur, NULL), -1);
     free(buf);
 }
 
@@ -181,7 +192,7 @@ static void probe_survives_hostile_boxes(void) {
     n += box_hdr(buf + n, 1, "mdat");
     memset(buf + n, 0xff, 8); buf[n + 7] = 0xf0; n += 8;    /* largesize 0xFFFFFFFFFFFFFFF0 */
     save("build/fmp4_hostile1.mp4", buf, n);
-    CHECK_EQ(fmp4_probe_file("build/fmp4_hostile1.mp4", &il, &dur), 0);
+    CHECK_EQ(fmp4_probe_file("build/fmp4_hostile1.mp4", &il, &dur, NULL), 0);
     CHECK_EQ(dur, 0);
     CHECK_EQ(il, init);
 
@@ -193,7 +204,7 @@ static void probe_survives_hostile_boxes(void) {
     n += 8;
     save("build/fmp4_hostile3.mp4", buf, n);
     dur = 99;
-    CHECK_EQ(fmp4_probe_file("build/fmp4_hostile3.mp4", &il, &dur), 0);
+    CHECK_EQ(fmp4_probe_file("build/fmp4_hostile3.mp4", &il, &dur, NULL), 0);
     CHECK_EQ(dur, 0);
 
     /* trun with no per-sample fields and 4e9 claimed samples, then a complete mdat */
@@ -207,7 +218,7 @@ static void probe_survives_hostile_boxes(void) {
     memcpy(buf + n, "abcd", 4); n += 4;
     save("build/fmp4_hostile2.mp4", buf, n);
     dur = 99;
-    CHECK_EQ(fmp4_probe_file("build/fmp4_hostile2.mp4", &il, &dur), 0);
+    CHECK_EQ(fmp4_probe_file("build/fmp4_hostile2.mp4", &il, &dur, NULL), 0);
     CHECK_EQ(dur, 0);
 
     alarm(0);

@@ -28,7 +28,7 @@ static uint64_t part_ticks(const char *id, int n, uint64_t *init_len) {
     char p[256];
     uint64_t il = 0, t = 0;
     store_part_path(p, sizeof p, rec, id, n);
-    if (fmp4_probe_file(p, &il, &t) != 0) return (uint64_t)-1;
+    if (fmp4_probe_file(p, &il, &t, NULL) != 0) return (uint64_t)-1;
     if (init_len) *init_len = il;
     return t;
 }
@@ -79,7 +79,7 @@ static void starts_at_keyframe_rotates_and_joins(void) {
     fclose(o);
     free(ext);
     uint64_t il, t;
-    CHECK_EQ(fmp4_probe_file(joined, &il, &t), 0);
+    CHECK_EQ(fmp4_probe_file(joined, &il, &t, NULL), 0);
     CHECK_EQ(t, 270000);
     char cmd[512];
     snprintf(cmd, sizeof cmd, "ffprobe -v error -count_frames -select_streams v:0 "

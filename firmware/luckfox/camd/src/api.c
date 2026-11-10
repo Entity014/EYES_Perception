@@ -88,7 +88,14 @@ static void h_start(api_t *a, http_conn_t *c, const http_req_t *r, const char *r
 }
 
 static void h_stop(api_t *a, http_conn_t *c, const http_req_t *r, const char *rest, uint64_t now) {
+    int was_recording = a->rec->state == REC_RECORDING;
     rec_stop(a->rec, now);
+    if (was_recording) {
+        /* A user action, so blocking until the queued fragments and the CLOSE are on the card is
+         * acceptable; then nothing is left without an index line and listings never probe. */
+        writer_wait_idle(&a->rec->writer);
+        store_repair_index(a->rec->rec_dir, NULL);
+    }
     h_status(a, c, r, rest, now);
 }
 
@@ -235,9 +242,8 @@ static void h_files(api_t *a, http_conn_t *c, const http_req_t *r, const char *r
 }
 
 static void refresh_used(recorder_t *r) {
-    store_session_t *s;
-    size_t n;
-    if (store_list(r->rec_dir, NULL, &s, &n) == 0) { rec_set_used(r, store_total_bytes(s, n)); store_list_free(s, n); }
+    uint64_t used;
+    if (store_used_bytes(r->rec_dir, &used) == 0) rec_set_used(r, used);
 }
 
 static void h_delete(api_t *a, http_conn_t *c, const http_req_t *r, const char *rest, uint64_t now) {

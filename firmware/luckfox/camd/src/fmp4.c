@@ -225,12 +225,12 @@ static uint64_t moof_duration(const uint8_t *p, size_t n) {
     return total;
 }
 
-int fmp4_probe_file(const char *path, uint64_t *init_len, uint64_t *duration) {
+int fmp4_probe_file(const char *path, uint64_t *init_len, uint64_t *duration, uint64_t *playable_end) {
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return -1;
     struct stat st;
     if (fstat(fd, &st) != 0) { close(fd); return -1; }
-    uint64_t size = (uint64_t)st.st_size, pos = 0, total = 0, pending = 0;
+    uint64_t size = (uint64_t)st.st_size, pos = 0, total = 0, pending = 0, end = 0;
     int seen = 0, ok = -1;                              /* boxes seen: ftyp=1, moov=2 */
     uint8_t *moof = NULL;
     while (pos + 8 <= size) {
@@ -243,22 +243,30 @@ int fmp4_probe_file(const char *path, uint64_t *init_len, uint64_t *duration) {
         if (bs < hl || bs > size - pos) break;          /* header lies, or the box runs past EOF */
         if (seen < 2) {
             if (memcmp(h + 4, seen == 0 ? "ftyp" : "moov", 4) != 0) break;
-            if (++seen == 2) { *init_len = pos + bs; ok = 0; if (!duration) break; }
+            if (++seen == 2) {
+                *init_len = end = pos + bs;
+                ok = 0;
+                if (!duration && !playable_end) break;  /* only the init was asked for */
+            }
         } else if (!memcmp(h + 4, "moof", 4)) {
             if (bs > 1u << 20) break;
-            uint8_t *nb = realloc(moof, (size_t)bs);
-            if (!nb) break;
-            moof = nb;
-            if (pread(fd, moof, (size_t)bs, (off_t)pos) != (ssize_t)bs) break;
-            pending = moof_duration(moof + hl, (size_t)(bs - hl));
+            if (duration) {                             /* only the box walk is needed for playable_end */
+                uint8_t *nb = realloc(moof, (size_t)bs);
+                if (!nb) break;
+                moof = nb;
+                if (pread(fd, moof, (size_t)bs, (off_t)pos) != (ssize_t)bs) break;
+                pending = moof_duration(moof + hl, (size_t)(bs - hl));
+            }
         } else if (!memcmp(h + 4, "mdat", 4)) {
             total += pending;                           /* bs already checked: the mdat is complete */
             pending = 0;
+            end = pos + bs;
         }
         pos += bs;                                      /* cannot wrap: bs <= size - pos */
     }
     free(moof);
     close(fd);
     if (ok == 0 && duration) *duration = total;
+    if (ok == 0 && playable_end) *playable_end = end;
     return ok;
 }

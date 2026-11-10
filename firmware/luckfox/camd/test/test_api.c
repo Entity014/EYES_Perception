@@ -181,7 +181,7 @@ static void records_lists_and_serves(void) {
     snprintf(out, sizeof out, "%s/download.mp4", rec_dir);
     FILE *f = fopen(out, "wb"); fwrite(r.body, 1, r.body_len, f); fclose(f);
     uint64_t il, ticks;
-    CHECK_EQ(fmp4_probe_file(out, &il, &ticks), 0);
+    CHECK_EQ(fmp4_probe_file(out, &il, &ticks, NULL), 0);
     CHECK_EQ(ticks, 120 * 3000);                         /* all four parts, joined */
     unlink(out);
     free(r.body);

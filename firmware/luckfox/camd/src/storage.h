@@ -50,14 +50,25 @@ int store_index_path(char *out, size_t cap, const char *rec_dir, const char *id)
 /* The line the recorder appends to index when part n closes. */
 int store_index_line(char *out, size_t cap, int n, uint32_t duration_ms);
 
-/* All sessions, newest first. Returns 0 or -1 (rec_dir unreadable; a missing rec_dir is empty). */
+/* All sessions, newest first. Returns 0 or -1 (rec_dir unreadable; a missing rec_dir is empty).
+ * A closed part with no index line (crash-cut) is probed for its playable duration; run
+ * store_repair_index() once so that this does not happen on every listing. */
 int store_list(const char *rec_dir, const store_active_t *active, store_session_t **out, size_t *n);
+/* Bytes of every part under rec_dir, without probing any file. 0, or -1 if rec_dir is unreadable. */
+int store_used_bytes(const char *rec_dir, uint64_t *out);
 void store_list_free(store_session_t *s, size_t n);
 uint64_t store_total_bytes(const store_session_t *s, size_t n);
 
-/* One playable stream for a whole session (spec §5.3): part 1 in full, later parts without their
- * init segment. *ext is malloc'd. Returns 0, or -1 (unknown session, unreadable part). */
+/* One playable stream for a whole session (spec §5.3): the first readable part in full, later parts
+ * without their init segment. Parts whose init is missing or cut (power loss right after a rotation)
+ * are skipped, and the last part stops at its last complete fragment. *ext is malloc'd.
+ * Returns 0, or -1 (unknown session, or no readable part). */
 int store_concat(const char *rec_dir, const char *id, extent_t **ext, size_t *n, uint64_t *total);
+
+/* Append an index line ("NNN duration_ms") for every closed part that has none, probing it once,
+ * in every session except skip_id (the one being recorded; NULL = all). The writer must not be
+ * working on these sessions. Returns the number of lines added. */
+int store_repair_index(const char *rec_dir, const char *skip_id);
 
 /* Return 0, or -1 (not found / I/O error). Deleting the last part removes the session. */
 int store_delete_session(const char *rec_dir, const char *id);

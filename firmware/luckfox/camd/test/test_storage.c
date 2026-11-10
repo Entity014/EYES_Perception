@@ -120,7 +120,7 @@ static void joins_parts_into_one_stream(void) {
     }
     fclose(o);
     uint64_t il, ticks;
-    CHECK_EQ(fmp4_probe_file(out, &il, &ticks), 0);
+    CHECK_EQ(fmp4_probe_file(out, &il, &ticks, NULL), 0);
     CHECK_EQ(ticks, 120 * 3000);
     unlink(out);
     free(ext);
@@ -199,7 +199,142 @@ static void torn_index_line_is_ignored(void) {
     CHECK_EQ(store_delete_session(rec, a), 0);
 }
 
+/* Materialise a joined stream; returns its size. */
+static uint64_t join_to(const char *out, const extent_t *ext, size_t n) {
+    FILE *o = fopen(out, "wb");
+    uint64_t sum = 0;
+    for (size_t i = 0; i < n; i++) {
+        FILE *f = fopen(ext[i].path, "rb");
+        fseek(f, (long)ext[i].off, SEEK_SET);
+        uint8_t *buf = malloc(ext[i].len);
+        CHECK_EQ(fread(buf, 1, ext[i].len, f), ext[i].len);
+        fwrite(buf, 1, ext[i].len, o);
+        sum += ext[i].len;
+        free(buf);
+        fclose(f);
+    }
+    fclose(o);
+    return sum;
+}
+
+static void write_bytes(const char *id, int n, const void *data, size_t len) {
+    char p[256];
+    store_part_path(p, sizeof p, rec, id, n);
+    FILE *f = fopen(p, "wb"); if (len) fwrite(data, 1, len, f); fclose(f);
+}
+
+static void concat_skips_parts_that_do_not_probe(void) {
+    const char *a = "00007_notime";
+    mkpath(a);
+    uint32_t seq = 1; uint64_t dts = 0;
+    write_bytes(a, 1, "", 0);                           /* power cut right after creating part 1 */
+    part(a, 2, 0, 60, &seq, &dts);
+    part(a, 3, 60, 120, &seq, &dts);
+    extent_t *ext; size_t n; uint64_t total;
+    CHECK_EQ(store_concat(rec, a, &ext, &n, &total), 0);
+    CHECK_EQ(n, 2);
+    if (n != 2) { free(ext); store_delete_session(rec, a); return; }
+    CHECK_EQ(ext[0].off, 0);                            /* first good part brings its init */
+    CHECK(strstr(ext[0].path, "/002.mp4") != NULL);
+    CHECK(ext[1].off > 0);
+    char out[256];
+    snprintf(out, sizeof out, "%s/joined.mp4", rec);
+    CHECK_EQ(join_to(out, ext, n), total);
+    uint64_t il, ticks;
+    CHECK_EQ(fmp4_probe_file(out, &il, &ticks, NULL), 0);
+    CHECK_EQ(ticks, 120 * 3000);
+    unlink(out);
+    free(ext);
+    CHECK_EQ(store_delete_session(rec, a), 0);
+}
+
+static void concat_drops_a_torn_tail(void) {
+    const char *a = "00008_notime";
+    mkpath(a);
+    uint32_t seq = 1; uint64_t dts = 0;
+    part(a, 1, 0, 60, &seq, &dts);
+    append_index(a, 1, 2000);
+    size_t len2 = part(a, 2, 60, 120, &seq, &dts);
+    char p[256];
+    store_part_path(p, sizeof p, rec, a, 2);
+    CHECK_EQ(truncate(p, (off_t)(len2 - 100)), 0);       /* power cut inside its last mdat */
+    extent_t *ext; size_t n; uint64_t total;
+    CHECK_EQ(store_concat(rec, a, &ext, &n, &total), 0);
+    CHECK_EQ(n, 2);
+    if (n != 2) { free(ext); store_delete_session(rec, a); return; }
+    CHECK_EQ(total, ext[0].len + ext[1].len);
+    char out[256];
+    snprintf(out, sizeof out, "%s/joined.mp4", rec);
+    CHECK_EQ(join_to(out, ext, n), total);
+    uint64_t il, ticks, end;
+    CHECK_EQ(fmp4_probe_file(out, &il, &ticks, &end), 0);
+    CHECK_EQ(ticks, 90 * 3000);                         /* part 1 + part 2's one complete GOP */
+    CHECK_EQ(end, total);                               /* no torn bytes at the end */
+    unlink(out);
+    free(ext);
+    CHECK_EQ(store_delete_session(rec, a), 0);
+}
+
+static void concat_fails_when_no_part_is_good(void) {
+    const char *a = "00009_notime";
+    mkpath(a);
+    write_bytes(a, 1, "", 0);
+    write_bytes(a, 2, "garbage, not an mp4", 19);
+    extent_t *ext; size_t n; uint64_t total;
+    CHECK_EQ(store_concat(rec, a, &ext, &n, &total), -1);
+    CHECK(ext == NULL);
+    CHECK_EQ(store_delete_session(rec, a), 0);
+}
+
+static int index_has(const char *id, const char *line) {
+    char p[256], buf[256] = { 0 };
+    store_index_path(p, sizeof p, rec, id);
+    FILE *f = fopen(p, "r");
+    if (!f) return 0;
+    size_t k = fread(buf, 1, sizeof buf - 1, f);
+    buf[k] = 0;
+    fclose(f);
+    return strstr(buf, line) != NULL;
+}
+
+static void repairs_index_of_crash_cut_parts(void) {
+    const char *a = "00010_notime", *b = "00011_notime";
+    mkpath(a); mkpath(b);
+    uint32_t seq = 1; uint64_t dts = 0;
+    part(a, 1, 0, 60, &seq, &dts);
+    append_index(a, 1, 2000);
+    part(a, 2, 60, 120, &seq, &dts);                    /* no index line: crash */
+    write_bytes(a, 3, "", 0);                           /* empty: crash right after the OPEN */
+    char p[256];
+    store_index_path(p, sizeof p, rec, a);
+    FILE *f = fopen(p, "a"); fputs("003 77", f); fclose(f);   /* torn line: never trusted */
+    seq = 1; dts = 0;
+    part(b, 1, 0, 30, &seq, &dts);                      /* the active session: left alone */
+    CHECK_EQ(store_repair_index(rec, b), 2);
+    CHECK(index_has(a, "001 2000\n"));
+    CHECK(index_has(a, "002 2000\n"));
+    CHECK(index_has(a, "003 0\n"));
+    CHECK(!index_has(a, "77"));
+    CHECK(!index_has(b, "001"));
+    CHECK_EQ(store_repair_index(rec, b), 0);            /* nothing left to probe */
+    CHECK_EQ(store_repair_index(rec, NULL), 1);         /* b once it is no longer recording */
+    CHECK(index_has(b, "001 1000\n"));
+    CHECK_EQ(store_repair_index(rec, NULL), 0);
+    store_session_t *s; size_t n;
+    CHECK_EQ(store_list(rec, NULL, &s, &n), 0);
+    CHECK_EQ(n, 2);
+    CHECK_EQ(s[1].duration_ms, 4000);
+    uint64_t used = 0;
+    CHECK_EQ(store_used_bytes(rec, &used), 0);
+    CHECK_EQ(used, store_total_bytes(s, n));
+    store_list_free(s, n);
+    CHECK_EQ(store_delete_session(rec, a), 0);
+    CHECK_EQ(store_delete_session(rec, b), 0);
+}
+
 TEST_MAIN(fx_load(); snprintf(rec, sizeof rec, "/tmp/camd-store-XXXXXX"); if (!mkdtemp(rec)) return 1;
           RUN(names); RUN(next_seq); RUN(lists_sessions_and_parts); RUN(joins_parts_into_one_stream); RUN(deletes);
           RUN(active_session_is_recording_before_its_file_exists); RUN(torn_index_line_is_ignored);
+          RUN(concat_skips_parts_that_do_not_probe); RUN(concat_drops_a_torn_tail);
+          RUN(concat_fails_when_no_part_is_good); RUN(repairs_index_of_crash_cut_parts);
           rmdir(rec); fx_free())
