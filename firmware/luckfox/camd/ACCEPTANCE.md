@@ -4,7 +4,7 @@ Board: Luckfox Pico Mini A, rkipc H.264 1080p30 GOP 30. camd commit: e5f24e35.
 
 | # | Check | Pass rule | Result | Evidence |
 |---|---|---|---|---|
-| A1 | Live view Chrome PC/Android, Safari iPad/iPhone | ~30 fps, delay ≤ 1 s | PASS (PC Chrome only) | 2026-11-10, user's Chrome on the PC at http://172.32.0.93: 1920×1080, 30 fps, 0.4 Mbps, Delay 0.7 s (screenshot). The Delay readout is the browser buffer ahead of the playhead; it climbs between 0.15 s and 1.0 s, then snaps back to the live edge. The user chose not to change this. Android, iPad and iPhone: not run (user closed the plan). |
+| A1 | Live view Chrome PC/Android, Safari iPad/iPhone | ~30 fps, delay ≤ 1 s | PASS (PC Chrome; mobile per user) | 2026-11-10, user's Chrome on the PC at http://172.32.0.93: 1920×1080, 30 fps, 0.4 Mbps, Delay 0.7 s (screenshot). The Delay readout is the browser buffer ahead of the playhead; it climbs between 0.15 s and 1.0 s, then snaps back to the live edge. The user chose not to change this. Mobile: the user reported on 2026-11-10 that it works ("mobile เทสแล้วใช้ได้"); device models and fps/delay readings were not recorded. |
 | A2 | Record 12 min | 1 session, 3 parts, each plays | PASS | Session `00001_notime`, 720 s, 35.3 MB, not recording afterwards. Parts 001/002/003 = 300999/300000/119399 ms; 9030/9000/3582 frames; each decodes clean. Gaps 0 -> 0. |
 | A3 | Download all of A2 | 21,600 ± 30 frames, no decode errors | PASS | HTTP 200, 35,332,725 bytes at 14.9 MB/s, 21,612 frames (duration 720.4 s), decode clean. |
 | A4 | Seek in player, Chrome + Safari | within 1 s of target | Not run | User closed the plan. Chrome seeking was verified by the 2026-11-09 spike (14–17 ms) and the headless e2e; Safari is still unverified. |
