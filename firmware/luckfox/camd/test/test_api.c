@@ -342,6 +342,37 @@ static void stop_is_bounded_on_a_stalled_card(void) {
     free(r.body);
 }
 
+/* Stop on a stalled card, then Start again before the repair ran: the state is ARMED, rec->id is still
+ * the stopped session and api_tick must clear the flag without crashing. */
+static void tick_while_armed(void) {
+    resp_t r = req("POST", "/api/record/start", NULL, NULL);
+    CHECK_EQ(r.status, 200);
+    free(r.body);
+    feed(0, 60);
+    char sid[STORE_ID_LEN];
+    snprintf(sid, sizeof sid, "%s", rec.id);
+    writer_hold(&rec.writer, 1);
+    r = req("POST", "/api/record/stop", NULL, NULL);
+    CHECK_EQ(r.status, 200);
+    free(r.body);
+    CHECK_EQ(api.repair_pending, 1);
+    r = req("POST", "/api/record/start", NULL, NULL);    /* ARMED, nothing fed yet */
+    CHECK_EQ(r.status, 200);
+    free(r.body);
+    writer_hold(&rec.writer, 0);
+    writer_wait_idle(&rec.writer);
+    api_tick(&api);
+    CHECK_EQ(api.repair_pending, 0);
+    r = req("POST", "/api/record/stop", NULL, NULL);
+    CHECK_EQ(r.status, 200);
+    free(r.body);
+    char path[128];
+    snprintf(path, sizeof path, "/api/sessions/%s", sid);
+    r = req("DELETE", path, NULL, NULL);
+    CHECK_EQ(r.status, 200);
+    free(r.body);
+}
+
 static void setup(void) {
     fx_load();
     snprintf(rec_dir, sizeof rec_dir, "/tmp/camd-api-XXXXXX");
@@ -364,4 +395,5 @@ static void teardown(void) {
 TEST_MAIN(setup(); RUN(status_and_start_guards); RUN(sets_clock_from_browser); RUN(records_lists_and_serves);
           RUN(deletes_parts_and_sessions); RUN(quota_stop_clears_after_delete); RUN(delete_waits_for_the_writer);
           RUN(stop_repairs_at_once); RUN(stop_is_bounded_on_a_stalled_card);
+          RUN(tick_while_armed);
           teardown())

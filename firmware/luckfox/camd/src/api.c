@@ -102,8 +102,9 @@ static void h_stop(api_t *a, http_conn_t *c, const http_req_t *r, const char *re
 void api_tick(api_t *a) {
     if (!a->repair_pending || !writer_idle(&a->rec->writer)) return;
     a->repair_pending = 0;
-    /* A new recording may have started meanwhile: never touch the session being written. */
-    store_repair_index(a->rec->rec_dir, a->rec->state == REC_IDLE ? NULL : a->rec->id);
+    /* A new recording may have started meanwhile: never touch the session being written. While ARMED
+     * rec->id is still the stopped session and nothing is queued yet, so it is repaired. */
+    store_repair_index(a->rec->rec_dir, a->rec->state == REC_RECORDING ? a->rec->id : NULL);
 }
 
 int api_parse_epoch_ms(const char *body, size_t len, int64_t *out) {
