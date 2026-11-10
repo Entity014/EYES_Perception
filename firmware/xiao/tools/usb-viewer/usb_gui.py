@@ -5,6 +5,7 @@ by design — see docs/superpowers/specs/2026-09-17-usb-gui-prototype-design.md.
 
 import os
 import queue
+import re
 import threading
 import time
 
@@ -13,6 +14,14 @@ import serial.tools.list_ports
 
 SYNC = bytes([0xAA, 0x55])
 FILE_SYNC = bytes([0xDD, 0x44])
+JPEG_SOI = b"\xff\xd8"
+JPEG_EOI = b"\xff\xd9"
+
+# A reply at the END of a line, so one glued onto leading noise (leftover
+# bytes of a damaged frame with no 0x0A of their own) is still recovered.
+# Printable ASCII only: decoded binary noise turns into U+FFFD and can't
+# be part of a match.
+REPLY_RE = re.compile(r"(?:OK(?::[ -~]*)?|ERR:[ -~]*)$")
 
 
 MAX_FRAME_LEN = 5_000_000
@@ -39,6 +48,18 @@ def extract_frame(buf):
             del buf[:2]
             continue
         total = 6 + length
+        if buf[6:8] == JPEG_SOI:
+            # USB CDC drops bytes when its TX buffer stays full past the
+            # core's write timeout, so a frame can arrive shorter than its
+            # header says. Trusting the length would then swallow whatever
+            # follows (e.g. a command's "OK\n" reply) -- and wait forever if
+            # nothing follows, which is exactly the case after RECORD, since
+            # recording priority stops live frames. A JPEG ends at its EOI
+            # (0xFFD9 can't occur inside entropy-coded data thanks to 0xFF
+            # byte-stuffing), so end the frame there.
+            eoi = buf.find(JPEG_EOI, 8, total)
+            if eoi != -1:
+                total = eoi + 2
         if len(buf) < total:
             return None, buf
         frame = bytes(buf[6:total])
@@ -121,8 +142,9 @@ def demux_step(buf):
             line, buf = extract_line(buf)
             if line is None:
                 return None, None, buf
-            if line == "OK" or line.startswith("OK:") or line.startswith("ERR:"):
-                return "line", line, buf
+            m = REPLY_RE.search(line)
+            if m:
+                return "line", m.group(0), buf
             continue  # not a real reply -- noise, discard and keep scanning
         if winner == "file_chunk":
             chunk, buf = extract_file_chunk(buf)

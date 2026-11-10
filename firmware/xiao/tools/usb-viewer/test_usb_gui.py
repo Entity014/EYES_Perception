@@ -200,3 +200,31 @@ def test_demux_step_still_accepts_real_ok_and_err_replies():
 
     kind, value, buf = demux_step(buf)
     assert (kind, value) == ("line", "ERR:unknown command")
+
+
+def test_demux_step_recovers_reply_after_frame_truncated_on_the_wire():
+    # USB CDC can drop bytes under TX back-pressure, so a frame arrives
+    # shorter than its header's length. Trusting the length would swallow
+    # the "OK\n" reply that follows into the frame -- and once RECORD starts,
+    # the firmware stops sending live frames, so the missing bytes never
+    # arrive and the reply is stuck in the buffer until send_command() times
+    # out. A JPEG ends at its EOI marker; cut the frame there instead.
+    payload = b"\xff\xd8\x01\x02\xff\xd9"
+    declared = len(payload) + 40  # 40 bytes lost in transit
+    buf = bytearray(SYNC + declared.to_bytes(4, "little") + payload + b"OK\n")
+
+    kind, value, buf = demux_step(buf)
+    assert (kind, value) == ("frame", payload)
+
+    kind, value, buf = demux_step(buf)
+    assert (kind, value) == ("line", "OK")
+    assert bytes(buf) == b""
+
+
+def test_demux_step_recovers_reply_glued_to_leading_noise():
+    # Leftover bytes from a damaged frame with no 0x0A of their own end up
+    # on the same "line" as the next real reply; the reply must survive.
+    buf = bytearray(b"\x91\x02junk" + b"OK:recording=1,fps=9.5,sdOk=1\n")
+
+    kind, value, buf = demux_step(buf)
+    assert (kind, value) == ("line", "OK:recording=1,fps=9.5,sdOk=1")
