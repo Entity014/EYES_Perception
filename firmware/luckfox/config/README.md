@@ -43,3 +43,12 @@ camd starts at boot after the rc scripts, retries RTSP until rkipc is up, and is
 - **Logs:** `grep camd /var/log/messages`.
 
 `make deploy-rkipc` pushes `userdata/rkipc.ini` and `oem/RkLunch.sh` and restarts rkipc in the safe order. `make restart-rkipc` restarts rkipc only.
+
+## Rebuilding a card from scratch
+
+The SD card holds the whole system (the Pico Mini A has no onboard flash). To set up a new card:
+
+1. Check that the card is genuine: `sudo f3probe --destructive --time-ops /dev/sdX`. A fake-capacity card failed on 2026-11-10 by losing all its data.
+2. Write the stock image: `sudo sh flash-sd.sh /dev/sdX <path>/Luckfox_Pico_Mini_MicroSD_250607`. It refuses non-removable or non-USB disks, asks for `YES`, writes each partition image at the offset from the image's `sd_update.txt`, and reads everything back to verify it.
+3. Boot the board. Then fix the home directory (the image ships `/root` owned by uid 1005, so sshd ignores keys) and add your key, using the default password `luckfox`: `ssh root@172.32.0.93 'chown root:root /root && chmod 700 /root'`, then `ssh-copy-id root@172.32.0.93`.
+4. Run `make deploy-rkipc` and then `make deploy` in `firmware/luckfox/camd/`.
