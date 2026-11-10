@@ -9,7 +9,7 @@ pipeline, does four things at once:
 3. **OTA firmware update** over WiFi — no cable after the first flash
 4. **Live MJPEG stream over USB** — same frames, sent over the USB CDC
    serial link for wireless-free prototyping (see
-   [`firmware/tools/usb-viewer/`](firmware/tools/usb-viewer/))
+   [`firmware/xiao/tools/usb-viewer/`](firmware/xiao/tools/usb-viewer/))
 
 ## Hardware
 
@@ -24,22 +24,26 @@ pipeline, does four things at once:
 
 ```
 firmware/
-  platformio.ini            envs: xiao (UART upload), xiao-ota (WiFi upload), native (tests)
-  config/config.example.h   copy to config.h and fill in — config.h is git-ignored
-  src/main.cpp              wiring + the core-0 capture task
-  lib/
-    camera/      OV2640 init + grab/release
-    avi_writer/  MJPEG-in-AVI container (RIFF header + 00dc chunks + idx1)   [unit-tested]
-    recorder/    SD sink, VID_NNNNN.avi naming, counter, flush, fps          [unit-tested]
-    streamer/    SoftAP/STA, WebServer, /stream, /record, /status
-    usbstream/   MJPEG frames over USB CDC serial (sync+length framed)
-    ota/         ArduinoOTA + /update web form
-    led/         status-LED pattern engine                                   [unit-tested]
-  tools/usb-viewer/  usb_gui.py — pywebview + pyserial desktop client
+  xiao/                       XIAO ESP32-S3 camera (PlatformIO)
+    platformio.ini            envs: xiao (UART upload), xiao-ota (WiFi upload), native (tests)
+    config/config.example.h   copy to config.h and fill in — config.h is git-ignored
+    src/main.cpp              wiring + the core-0 capture task
+    lib/
+      camera/      OV2640 init + grab/release
+      avi_writer/  MJPEG-in-AVI container (RIFF header + 00dc chunks + idx1)   [unit-tested]
+      recorder/    SD sink, VID_NNNNN.avi naming, counter, flush, fps          [unit-tested]
+      streamer/    SoftAP/STA, WebServer, /stream, /record, /status
+      usbstream/   MJPEG frames over USB CDC serial (sync+length framed)
+      ota/         ArduinoOTA + /update web form
+      led/         status-LED pattern engine                                   [unit-tested]
+    test/          native (host) Unity test suites
+    tools/usb-viewer/  usb_gui.py — pywebview + pyserial desktop client
+    docs/hardware-verification.md
+  luckfox/                    Luckfox Pico Mini A camera (replaces the XIAO for 1080p30)
+    camd/          C daemon: live view, recording, downloads (make test / arm / deploy)
+    config/        known-good rkipc baseline for the board
 server/               PC TCP ingest server, SQLite log, REST API, live WebSocket
 frontend/             Next.js live view and session archive
-  test/          native (host) Unity test suites
-  docs/hardware-verification.md
 docs/superpowers/
   specs/  design document
   plans/  task-by-task implementation plan
@@ -50,7 +54,7 @@ docs/superpowers/
 Needs [PlatformIO](https://platformio.org/) (`pip install platformio`).
 
 ```bash
-cd firmware
+cd firmware/xiao
 cp config/config.example.h config/config.h     # then edit config.h
 pio run -e xiao -t upload -t monitor            # first flash over USB/UART
 ```
@@ -78,7 +82,7 @@ or open `http://<device>/update` and upload `.pio/build/xiao/firmware.bin`.
 With the board plugged into USB, run the desktop client (no WiFi needed):
 
 ```bash
-cd firmware/tools/usb-viewer
+cd firmware/xiao/tools/usb-viewer
 pip install -r requirements.txt
 python3 usb_gui.py
 ```
@@ -91,7 +95,7 @@ the USB CDC serial link — see
 for the wire protocol. This runs alongside WiFi streaming, not instead of
 it — both are fed from the same capture loop.
 
-## Configuration (`firmware/config/config.h`)
+## Configuration (`firmware/xiao/config/config.h`)
 
 | Macro | Meaning |
 |---|---|
@@ -146,10 +150,10 @@ of footage — the file still opens.
 ## Tests
 
 ```bash
-cd firmware && pio test -e native      # avi_writer, recorder naming, led patterns
+cd firmware/xiao && pio test -e native      # avi_writer, recorder naming, led patterns
 ```
 
-Hardware checks are in [`firmware/docs/hardware-verification.md`](firmware/docs/hardware-verification.md).
+Hardware checks are in [`firmware/xiao/docs/hardware-verification.md`](firmware/xiao/docs/hardware-verification.md).
 
 ## Known limitations (this phase)
 

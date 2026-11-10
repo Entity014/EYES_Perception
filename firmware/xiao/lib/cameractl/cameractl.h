@@ -1,4 +1,4 @@
-// firmware/lib/cameractl/cameractl.h
+// firmware/xiao/lib/cameractl/cameractl.h
 #pragma once
 #ifdef ARDUINO
 #include <cstdint>

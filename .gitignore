@@ -4,4 +4,4 @@
 .worktrees/
 .claude/
 .codegraph/
-firmware/config/config.h
+firmware/xiao/config/config.h

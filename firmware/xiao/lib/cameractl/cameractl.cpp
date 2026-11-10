@@ -1,4 +1,4 @@
-// firmware/lib/cameractl/cameractl.cpp
+// firmware/xiao/lib/cameractl/cameractl.cpp
 #include "cameractl.h"
 #ifdef ARDUINO
 #include "cameractl_parse.h"

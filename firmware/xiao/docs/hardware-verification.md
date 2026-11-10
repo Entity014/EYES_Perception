@@ -50,7 +50,7 @@ Board: Seeed XIAO ESP32-S3 Sense + microSD card inserted.
 20. `cd firmware && pio run -e xiao -t upload` with `ENABLE_USB_STREAM=true`
     (set in `platformio.ini`'s `build_flags` or `config.h`, matching however
     the existing `usb-viewer` build was enabled).
-21. `cd firmware/tools/usb-viewer && pip install -r requirements.txt && python3 usb_gui.py`.
+21. `cd firmware/xiao/tools/usb-viewer && pip install -r requirements.txt && python3 usb_gui.py`.
 22. Pick the board's port, click **Connect** -> live video appears, fps counter moves.
 23. Click **Record** -> firmware LED goes solid (recording), click again -> LED off,
     matching the same LED behavior as the WiFi **Record** button.
