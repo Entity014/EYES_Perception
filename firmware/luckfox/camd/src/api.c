@@ -91,12 +91,19 @@ static void h_stop(api_t *a, http_conn_t *c, const http_req_t *r, const char *re
     int was_recording = a->rec->state == REC_RECORDING;
     rec_stop(a->rec, now);
     if (was_recording) {
-        /* A user action, so blocking until the queued fragments and the CLOSE are on the card is
-         * acceptable; then nothing is left without an index line and listings never probe. */
-        writer_wait_idle(&a->rec->writer);
-        store_repair_index(a->rec->rec_dir, NULL);
+        /* Wait a little so a healthy card finishes the CLOSE and nothing is left unindexed. A stalled
+         * card must not freeze live view and the API: then the repair waits for api_tick. */
+        if (writer_wait_idle_ms(&a->rec->writer, API_STOP_WAIT_MS) == 0) store_repair_index(a->rec->rec_dir, NULL);
+        else a->repair_pending = 1;
     }
     h_status(a, c, r, rest, now);
+}
+
+void api_tick(api_t *a) {
+    if (!a->repair_pending || !writer_idle(&a->rec->writer)) return;
+    a->repair_pending = 0;
+    /* A new recording may have started meanwhile: never touch the session being written. */
+    store_repair_index(a->rec->rec_dir, a->rec->state == REC_IDLE ? NULL : a->rec->id);
 }
 
 int api_parse_epoch_ms(const char *body, size_t len, int64_t *out) {

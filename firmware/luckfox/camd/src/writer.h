@@ -43,4 +43,6 @@ void writer_clear_error(writer_t *w);
 size_t writer_queued(writer_t *w);
 int writer_idle(writer_t *w);           /* 1 if nothing is queued and nothing is being processed */
 void writer_wait_idle(writer_t *w);     /* block until every queued message is done */
+/* Like writer_wait_idle, but gives up after timeout_ms. 0 = idle, -1 = still busy. */
+int writer_wait_idle_ms(writer_t *w, unsigned timeout_ms);
 void writer_hold(writer_t *w, int on);  /* tests only */

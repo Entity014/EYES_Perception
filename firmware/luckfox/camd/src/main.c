@@ -210,6 +210,7 @@ int main(int argc, char **argv) {
         }
         http_server_tick(&a->http, now);
         rec_tick(&a->rec, now);
+        api_tick(&a->api);
         update_stats(a, now);
     }
 

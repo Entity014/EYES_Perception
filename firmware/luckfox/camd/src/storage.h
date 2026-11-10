@@ -65,9 +65,10 @@ uint64_t store_total_bytes(const store_session_t *s, size_t n);
  * Returns 0, or -1 (unknown session, or no readable part). */
 int store_concat(const char *rec_dir, const char *id, extent_t **ext, size_t *n, uint64_t *total);
 
-/* Append an index line ("NNN duration_ms") for every closed part that has none, probing it once,
- * in every session except skip_id (the one being recorded; NULL = all). The writer must not be
- * working on these sessions. Returns the number of lines added. */
+/* Make sure every closed part has an index line ("NNN duration_ms"), probing each missing part
+ * once, in every session except skip_id (the one being recorded; NULL = all). The index is
+ * rewritten atomically (tmp + fdatasync + rename), which also drops a torn last line. The writer
+ * must not be working on these sessions. Returns the number of lines added. */
 int store_repair_index(const char *rec_dir, const char *skip_id);
 
 /* Return 0, or -1 (not found / I/O error). Deleting the last part removes the session. */

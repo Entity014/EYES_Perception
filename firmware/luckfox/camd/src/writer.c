@@ -114,7 +114,11 @@ int writer_start(writer_t *w, size_t max_queued, unsigned sync_ms) {
     w->max_queued = max_queued;
     w->sync_ms = sync_ms;
     pthread_mutex_init(&w->mu, NULL);
-    pthread_cond_init(&w->cv, NULL);
+    pthread_condattr_t ca;
+    pthread_condattr_init(&ca);
+    pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);   /* /api/time may step the wall clock */
+    pthread_cond_init(&w->cv, &ca);
+    pthread_condattr_destroy(&ca);
     sigset_t all, old;
     sigfillset(&all);
     pthread_sigmask(SIG_BLOCK, &all, &old);            /* signals stay with the main thread */
@@ -218,6 +222,24 @@ void writer_wait_idle(writer_t *w) {
     pthread_mutex_lock(&w->mu);
     while (w->head || w->busy) pthread_cond_wait(&w->cv, &w->mu);
     pthread_mutex_unlock(&w->mu);
+}
+
+int writer_wait_idle_ms(writer_t *w, unsigned timeout_ms) {
+    struct timespec dl;
+    clock_gettime(CLOCK_MONOTONIC, &dl);
+    dl.tv_sec += timeout_ms / 1000u;
+    dl.tv_nsec += (long)(timeout_ms % 1000u) * 1000000L;
+    if (dl.tv_nsec >= 1000000000L) { dl.tv_sec++; dl.tv_nsec -= 1000000000L; }
+    pthread_mutex_lock(&w->mu);
+    int rc = 0;
+    while (w->head || w->busy) {
+        if (pthread_cond_timedwait(&w->cv, &w->mu, &dl) == ETIMEDOUT) {
+            rc = (w->head || w->busy) ? -1 : 0;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&w->mu);
+    return rc;
 }
 
 void writer_hold(writer_t *w, int on) {

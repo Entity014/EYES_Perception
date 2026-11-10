@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 static char rec_dir[64];
@@ -279,6 +280,68 @@ static void delete_waits_for_the_writer(void) {
     free(r.body);
 }
 
+static long ms_since(const struct timespec *t0) {
+    struct timespec t1;
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    return (long)(t1.tv_sec - t0->tv_sec) * 1000L + (t1.tv_nsec - t0->tv_nsec) / 1000000L;
+}
+
+/* A healthy card: Stop waits for the writer and repairs at once; nothing is left pending. */
+static void stop_repairs_at_once(void) {
+    resp_t r = req("POST", "/api/record/start", NULL, NULL);
+    CHECK_EQ(r.status, 200);
+    free(r.body);
+    feed(0, 60);
+    CHECK_EQ(rec.state, REC_RECORDING);
+    char sid[STORE_ID_LEN];
+    snprintf(sid, sizeof sid, "%s", rec.id);
+    r = req("POST", "/api/record/stop", NULL, NULL);
+    CHECK_EQ(r.status, 200);
+    free(r.body);
+    CHECK_EQ(api.repair_pending, 0);
+    CHECK(writer_idle(&rec.writer));
+    char path[128];
+    snprintf(path, sizeof path, "/api/sessions/%s", sid);
+    r = req("DELETE", path, NULL, NULL);
+    CHECK_EQ(r.status, 200);
+    free(r.body);
+}
+
+/* A stalled card: Stop answers after at most API_STOP_WAIT_MS and the index repair runs later,
+ * from api_tick, once the writer is idle. */
+static void stop_is_bounded_on_a_stalled_card(void) {
+    resp_t r = req("POST", "/api/record/start", NULL, NULL);
+    CHECK_EQ(r.status, 200);
+    free(r.body);
+    feed(0, 60);
+    CHECK_EQ(rec.state, REC_RECORDING);
+    char sid[STORE_ID_LEN];
+    snprintf(sid, sizeof sid, "%s", rec.id);
+    writer_hold(&rec.writer, 1);                          /* the card stops answering */
+    struct timespec t0;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    r = req("POST", "/api/record/stop", NULL, NULL);
+    long ms = ms_since(&t0);
+    CHECK_EQ(r.status, 200);
+    CHECK(has(&r, "\"recording\":false"));
+    free(r.body);
+    CHECK(ms >= API_STOP_WAIT_MS - 50);
+    CHECK(ms < API_STOP_WAIT_MS + 1000);
+    CHECK_EQ(api.repair_pending, 1);
+    api_tick(&api);                                      /* writer still held: nothing to do yet */
+    CHECK_EQ(api.repair_pending, 1);
+    writer_hold(&rec.writer, 0);
+    writer_wait_idle(&rec.writer);
+    api_tick(&api);
+    CHECK_EQ(api.repair_pending, 0);
+    CHECK_EQ(store_repair_index(rec_dir, NULL), 0);      /* every closed part has its index line */
+    char path[128];
+    snprintf(path, sizeof path, "/api/sessions/%s", sid);
+    r = req("DELETE", path, NULL, NULL);
+    CHECK_EQ(r.status, 200);
+    free(r.body);
+}
+
 static void setup(void) {
     fx_load();
     snprintf(rec_dir, sizeof rec_dir, "/tmp/camd-api-XXXXXX");
@@ -300,4 +363,5 @@ static void teardown(void) {
 
 TEST_MAIN(setup(); RUN(status_and_start_guards); RUN(sets_clock_from_browser); RUN(records_lists_and_serves);
           RUN(deletes_parts_and_sessions); RUN(quota_stop_clears_after_delete); RUN(delete_waits_for_the_writer);
+          RUN(stop_repairs_at_once); RUN(stop_is_bounded_on_a_stalled_card);
           teardown())
