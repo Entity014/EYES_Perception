@@ -32,7 +32,7 @@ cd / && setsid /oem/usr/bin/rkipc -a /oem/usr/share/iqfiles >/tmp/rkipc.log 2>&1
 | Board path | From | Notes |
 |---|---|---|
 | `/usr/bin/camd` | `build/camd-arm` | static ARMv7 binary |
-| `/usr/bin/camd-run` | `camd/deploy/camd-run` | wrapper; logs to syslog with tag `camd` (`/var/log/messages`) |
+| `/usr/bin/camd-run` | `camd/deploy/camd-run` | wrapper (copied as `camd-run.new`, then renamed); logs to syslog with tag `camd` (`/var/log/messages`) |
 | `/userdata/camd.conf` | `camd/deploy/camd.conf` | settings, spec §8.3 |
 | `/etc/inittab` line `::respawn:/usr/bin/camd-run` | `camd/deploy/install.sh` | added once; backup at `/etc/inittab.before-camd` |
 

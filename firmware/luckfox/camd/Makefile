@@ -53,7 +53,7 @@ SCP   ?= scp -O -o ConnectTimeout=5
 # Binary, wrapper, config and (once) the inittab respawn line; restarts camd (stops a recording).
 deploy: $(BUILD)/camd-arm
 	$(SCP) $(BUILD)/camd-arm $(BOARD):/usr/bin/camd.new
-	$(SCP) deploy/camd-run $(BOARD):/usr/bin/camd-run
+	$(SCP) deploy/camd-run $(BOARD):/usr/bin/camd-run.new
 	$(SCP) deploy/camd.conf $(BOARD):/userdata/camd.conf
 	$(SSH) $(BOARD) 'sh -s' < deploy/install.sh
 
@@ -61,7 +61,7 @@ deploy: $(BUILD)/camd-arm
 deploy-rkipc:
 	$(SCP) ../config/userdata/rkipc.ini $(BOARD):/tmp/rkipc.ini.new
 	$(SCP) ../config/oem/RkLunch.sh $(BOARD):/tmp/RkLunch.sh.new
-	$(SSH) $(BOARD) 'sh -s' < deploy/rkipc-restart.sh
+	$(SSH) $(BOARD) 'sh -s apply' < deploy/rkipc-restart.sh
 
 # Restart rkipc without changing its files (acceptance A10).
 restart-rkipc:
