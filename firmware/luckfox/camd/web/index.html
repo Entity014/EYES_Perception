@@ -750,7 +750,7 @@ dialog .btn.solid-danger { background: var(--tally); color: var(--tally-ink); bo
     $('stViewers').textContent = String(s.live_clients);
     $('stClock').textContent = s.clock_set ? 'Set' : 'Not set';
     $('stClock').className = s.clock_set ? 'num' : 'bad num';
-    $('stGaps').textContent = s.gaps ? `About ${s.gaps} s` : 'None';
+    $('stGaps').textContent = s.gaps ? `${s.gaps} dropped` : 'None';   /* GOPs dropped */
     $('stGaps').className = s.gaps ? 'bad num' : 'num';
     if (!s.rtsp_connected && body.dataset.live === 'ok') setLive('offline');
 
@@ -772,7 +772,7 @@ dialog .btn.solid-danger { background: var(--tally); color: var(--tally-ink); bo
     const hours = left / bps / 3600;
     $('storeLeft').textContent = left <= 0 ? 'No recording time left'
       : `About ${Math.floor(hours)} h ${Math.round((hours % 1) * 60)} min of recording left`;
-    body.dataset.space = (s.stop_reason === 'disk_full' || s.stop_reason === 'quota' || left <= 0) ? 'full'
+    body.dataset.space = left <= 0 ? 'full'                   /* from bytes only: a past stop must not stick */
       : left < Math.min(cap * 0.1, 500e6) ? 'low' : 'ok';
     tick();
   }
@@ -810,6 +810,7 @@ dialog .btn.solid-danger { background: var(--tally); color: var(--tally-ink); bo
     catch { r = { ok: false, data: null }; }
     finally { busy = false; }
     if (r.ok) { st = r.data; stAt = Date.now(); toast(stopping ? 'Recording stopped. It is at the top of Recordings.' : 'Recording started'); }
+    else if (stopping) toast('Could not stop recording');
     else toast(r.data && r.data.error === 'no_stream' ? 'No picture from the camera, so nothing to record'
               : STOP_TEXT[r.data && r.data.error] || 'Could not start recording');
     renderStatus();
@@ -932,7 +933,9 @@ dialog .btn.solid-danger { background: var(--tally); color: var(--tally-ink); bo
       let r;
       try { r = await api('DELETE', part ? `/api/sessions/${ss.id}/${partName(n)}` : `/api/sessions/${ss.id}`); }
       catch { r = { ok: false }; }
-      toast(r.ok ? (part ? 'Part deleted' : 'Recording deleted') : 'Could not delete: it may be recording');
+      toast(r.ok ? (part ? 'Part deleted' : 'Recording deleted')
+        : r.data && r.data.error === 'busy' ? 'Could not delete yet: still saving to the card. Try again in a moment.'
+        : 'Could not delete: it may be recording');
       loadSessions();
       pollStatus();
     };
