@@ -5,7 +5,8 @@ and RSS/CPU of the camd process sampled once a second.
 usage: python3 tools/load_check.py --host 172.32.0.93 --viewers 3 --seconds 120 --record \
            --download /files/<id>.mp4 --sample ssh:root@172.32.0.93
 Pass: every viewer >= 28 fps in every 1-s window (after a 3 s warm-up), camd RSS <= 4096 kB,
-average CPU <= 15 %, no new recording gaps. CPU from /proc/<pid>/stat with CLK_TCK = 100."""
+average CPU <= 15 %, no new recording gaps. CPU from /proc/<pid>/stat with CLK_TCK = 100.
+An open browser on /live uses one of the 3 viewer slots (HUB_MAX_CLIENTS): close viewers first."""
 import argparse, base64, json, os, socket, struct, subprocess, sys, threading, time, urllib.request
 
 def http_json(base, method, path):
@@ -79,30 +80,43 @@ def viewer(host, port, deadline, out):
 def downloader(base, path, deadline, out):
     while time.monotonic() < deadline:
         try:
+            got = 0
             with urllib.request.urlopen(base + path, timeout=10) as r:
                 while time.monotonic() < deadline:
                     d = r.read(262144)
                     if not d: break
+                    got += len(d)
                     out["bytes"] += len(d)
+                else:
+                    return                      # deadline hit mid-file: not a full round
+            if got == 0:
+                out["error"] = "empty response"; return
             out["rounds"] += 1
         except Exception as e:
             out["error"] = str(e); return
 
-SAMPLER = ('p=$(pidof camd); [ -n "$p" ] || { echo none; exit 1; }; '
+SAMPLER = ('p=$(pidof camd | cut -d" " -f1); [ -n "$p" ] || { echo none; exit 1; }; '
            'while :; do set -- $(cut -d" " -f14,15 /proc/$p/stat); '
            'r=$(sed -n "s/^VmRSS:[[:space:]]*\\([0-9]*\\).*/\\1/p" /proc/$p/status); echo "$1 $2 $r"; sleep 1; done')
 
 def sampler(target, deadline, out):
     cmd = ["sh", "-c", SAMPLER] if target == "local" else ["ssh", "-o", "ConnectTimeout=5", target[4:], SAMPLER]
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True)
+    p = None
     try:
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True)
+        out["p"] = p
         for line in p.stdout:
             if line.strip() == "none": out["error"] = "camd not running"; break
             ut, st, rss = (int(x) for x in line.split())
             out["s"].append((time.monotonic(), ut + st, rss))
             if time.monotonic() >= deadline: break
+        if not out["error"] and time.monotonic() < deadline - 3:
+            out["error"] = "sampler ended early"
+    except Exception as e:
+        out["error"] = f"{type(e).__name__}: {e}"
     finally:
-        p.kill()
+        if p:
+            p.kill(); p.wait()
 
 def windows(ts, t0, t1):
     return [sum(1 for t in ts if t0 + k <= t < t0 + k + 1) for k in range(int(t1 - t0))]
@@ -120,21 +134,32 @@ def main():
     if a.record:
         code, body = http_json(base, "POST", "/api/record/start")
         if code != 200: sys.exit(f"record start {code} {body}")
-    start = time.monotonic(); deadline = start + a.seconds
     views = [{"t": [], "error": None} for _ in range(a.viewers)]
     dl = {"bytes": 0, "rounds": 0, "error": None}
-    smp = {"s": [], "error": None}
-    th = [threading.Thread(target=viewer, args=(a.host, a.port, deadline, v)) for v in views]
-    if a.download: th.append(threading.Thread(target=downloader, args=(base, a.download, deadline, dl)))
-    if a.sample: th.append(threading.Thread(target=sampler, args=(a.sample, deadline, smp)))
-    for t in th: t.start()
-    for t in th: t.join(a.seconds + 15)
-    session = ""
-    if a.record:
-        session = http_json(base, "GET", "/api/status")[1].get("session", "")
-        http_json(base, "POST", "/api/record/stop")
-    code, st1 = http_json(base, "GET", "/api/status")
-    ok = True
+    smp = {"s": [], "error": None, "p": None}
+    session, st1, code = "", {}, 0
+    start = time.monotonic(); deadline = start + a.seconds
+    try:
+        th = [threading.Thread(target=viewer, args=(a.host, a.port, deadline, v), daemon=True) for v in views]
+        if a.download: th.append(threading.Thread(target=downloader, args=(base, a.download, deadline, dl), daemon=True))
+        if a.sample: th.append(threading.Thread(target=sampler, args=(a.sample, deadline, smp), daemon=True))
+        for t in th: t.start()
+        for t in th: t.join(a.seconds + 15)
+        if smp["p"]:                                    # a hung ssh must not block exit
+            try: smp["p"].kill(); smp["p"].wait(5)
+            except Exception: pass
+        if a.record:
+            session = http_json(base, "GET", "/api/status")[1].get("session", "")
+    finally:
+        if a.record:
+            try: http_json(base, "POST", "/api/record/stop")
+            except Exception as e: print("record stop failed:", e)
+    try:
+        code, st1 = http_json(base, "GET", "/api/status")
+    except Exception as e:
+        print("final status failed:", e)
+    ok = code == 200
+    if not ok: print(f"final /api/status failed ({code})")
     print(f"duration {a.seconds:.0f} s, viewers {a.viewers}, record {a.record}, download {a.download or '-'}")
     for i, v in enumerate(views):
         w = windows(v["t"], start + 3, deadline - 0.5)
@@ -146,15 +171,19 @@ def main():
     if a.download:
         print(f"download: {dl['bytes'] / 1e6:.1f} MB in {a.seconds:.0f} s = {dl['bytes'] / 1e6 / a.seconds:.2f} MB/s, "
               f"{dl['rounds']} full rounds" + (f", error {dl['error']}" if dl["error"] else ""))
-        if dl["error"]: ok = False
+        if dl["error"] or dl["bytes"] == 0 or dl["rounds"] == 0: ok = False
+    else:
+        print("download: not run (A8 not tested)")
     if a.sample:
         s = smp["s"]
+        if smp["error"]: print(f"sampler error: {smp['error']}"); ok = False
         if len(s) >= 2:
             cpu = [(b[1] - a_[1]) / (b[0] - a_[0]) for a_, b in zip(s, s[1:])]   # ticks/s = % at CLK_TCK 100
             avg = (s[-1][1] - s[0][1]) / (s[-1][0] - s[0][0])
             rss = max(x[2] for x in s)
             print(f"camd: RSS max {rss} kB, CPU avg {avg:.1f} % max {max(cpu):.1f} % ({len(s)} samples)")
             if rss > 4096 or avg > 15: ok = False
+            if s[-1][0] < deadline - 3: print("sampler stopped more than 3 s before the end"); ok = False
         else:
             print(f"camd: no samples ({smp['error']})"); ok = False
     g0, g1 = st0.get("gaps", 0), st1.get("gaps", 0)
