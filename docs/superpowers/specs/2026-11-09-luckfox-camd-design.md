@@ -187,7 +187,12 @@ The card is fake. Past its real capacity it may hang (verified: a read at 10 GiB
   - `min_free_mb=200`.
   - Together they leave about 1 GB free for the OS.
 
-If the card is ever replaced with a genuine one, the same code works with a dedicated partition. Only `rec_dir` and `max_used_mb` change.
+**Amended 2026-11-10: the fake card died and was replaced by a genuine 64 GB card** (`f3probe`: usable size equals announced size). The same code runs unchanged; two things changed:
+
+- The rootfs partition grows from 6 GB to fill the card (58 GiB on a 64 GB card). `firmware/luckfox/config/make-env.py` writes the new size into the U-Boot environment (`blkdevparts`), `flash-sd.sh` applies it, and the board grows the ext4 filesystem at boot (`/etc/init.d/S20linkmount` runs `resize2fs` on the root partition). Recordings still go to `/rec` on the rootfs; there is no extra partition.
+- `deploy/camd.conf` sets `max_used_mb=50000` (about 48.8 GiB, roughly 270 h at 0.4 Mbps or 55 h at 2 Mbps). `min_free_mb=200` is unchanged, and the code defaults in §8.3 stay at the conservative `4500`.
+
+The write/verify test above was done on the old card; the new card was verified with `f3probe` only.
 
 ## 8. Build, deploy, test
 
