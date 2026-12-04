@@ -54,7 +54,7 @@ void sl_prepare(sl_t *l, uint8_t *out) {
         out[4] = l->peer_gen;
     } else {
         if (l->tx_next > l->tx_acked) {
-            if (++l->stall >= SL_STALL) { l->tx_next = l->tx_acked; l->stall = 0; }
+            if (++l->stall >= SL_STALL) { l->tx_next = l->tx_acked; l->stall = 0; l->resends++; }
         } else {
             l->stall = 0;
         }

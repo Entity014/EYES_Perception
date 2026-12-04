@@ -15,8 +15,9 @@ connections on port 80 and relays them through the link to camd. Design:
 
 Also join GND of the two boards. Do not connect 5V or 3V3 between them: the C3 gets power from its own USB cable.
 
-Keep the wires short (under 10 cm). The master clock defaults to 8 MHz; the C3 routes these pins through the GPIO
-matrix, which limits the slave to roughly 20 MHz at most.
+Keep the wires short (under 10 cm). The master clock defaults to 5 MHz, measured on 2026-12-04 with jumper wires:
+at 5 MHz 1 frame in 3100 is lost, at 6 MHz 2 %, at 7 MHz 25 % and at 8 MHz 44 % (the C3 routes these pins through the
+GPIO matrix, whose output delay is the likely limit). Shorter wires or IO_MUX pins might allow more.
 
 ## Build and flash
 
