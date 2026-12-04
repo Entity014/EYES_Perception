@@ -46,6 +46,10 @@ static int connect_start(int *out_fd, uint16_t port) {
     set_nonblock(fd);
     int one = 1;
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+    /* Small receive buffer, set before connect: with the default one camd could park megabytes of live video here
+     * and the picture would run seconds behind. The limit pushes the backlog back into camd, which drops frames. */
+    int rcvbuf = 8 * 1024;
+    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof rcvbuf);
     struct sockaddr_in a;
     memset(&a, 0, sizeof a);
     a.sin_family = AF_INET;

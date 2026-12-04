@@ -283,6 +283,11 @@ int http_ws_accept(http_conn_t *c, const http_req_t *r) {
     c->mode = CONN_WS;
     int one = 1;
     setsockopt(c->fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+    /* A live viewer behind a slow link (the C3 WiFi path) must show up as a backlog in OUR queue, where the hub
+     * drops to the next keyframe. With the default auto-tuned buffer the kernel swallows megabytes first and the
+     * picture falls seconds behind without camd noticing. */
+    int sndbuf = 32 * 1024;
+    setsockopt(c->fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof sndbuf);
     flush(c);
     return 0;
 }

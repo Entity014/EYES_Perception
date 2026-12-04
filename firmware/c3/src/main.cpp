@@ -3,8 +3,10 @@
 // connections from phones on HTTP_PORT and relays them to camd through the link (shared/relay).
 // One task owns the link and the relay, so none of that code needs a lock.
 #include <Arduino.h>
+#include <DNSServer.h>
 #include <ESPmDNS.h>
 #include <WiFi.h>
+#include "esp_netif.h"
 
 extern "C" {
 #include "driver/gpio.h"
@@ -78,12 +80,39 @@ static void link_task(void *) {
 
 // ---- WiFi: the policy decides, this applies ----
 static wp_t policy;
+static DNSServer dns;                      // own-network mode: every name resolves to the camera
+static bool dns_on;
+
+// Make the access point's DHCP hand out the camera itself as the DNS server, so a phone resolves any name here.
+static void offer_own_dns() {
+    esp_netif_t *ap = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
+    if (!ap) return;
+    esp_netif_dns_info_t info = {};
+    info.ip.type = ESP_IPADDR_TYPE_V4;
+    info.ip.u_addr.ip4.addr = (uint32_t)WiFi.softAPIP();
+    uint8_t offer = 1;
+    esp_netif_dhcps_stop(ap);
+    esp_netif_set_dns_info(ap, ESP_NETIF_DNS_MAIN, &info);
+    esp_netif_dhcps_option(ap, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER, &offer, sizeof offer);
+    esp_netif_dhcps_start(ap);
+}
+
+static void start_names() {
+    if (!dns_on) {
+        offer_own_dns();
+        dns.start(53, "*", WiFi.softAPIP());
+        dns_on = true;
+    }
+    MDNS.end();
+    MDNS.begin(MDNS_NAME);
+}
 
 static void apply(wp_action_t a) {
     switch (a) {
     case WP_NONE: return;
     case WP_STA_ONLY:
         Serial.println("wifi: joining the home network");
+        if (dns_on) { dns.stop(); dns_on = false; }
         WiFi.softAPdisconnect(true);
         WiFi.mode(WIFI_STA);
         WiFi.setHostname(MDNS_NAME);
@@ -94,7 +123,8 @@ static void apply(wp_action_t a) {
         WiFi.disconnect(true);
         WiFi.mode(WIFI_AP);
         WiFi.softAP(AP_SSID, AP_PASS);
-        Serial.printf("wifi: open http://%s/\n", WiFi.softAPIP().toString().c_str());
+        start_names();
+        Serial.printf("wifi: open http://%s/ or http://%s.local/ (any name works on this network)\n", WiFi.softAPIP().toString().c_str(), MDNS_NAME);
         break;
     case WP_AP_AND_STA:
         Serial.println("wifi: trying the home network again, own network stays up");
@@ -122,6 +152,10 @@ void loop() {
     static uint32_t last_log;
     static int was_sta;
     uint32_t now = millis();
+    if (dns_on) dns.processNextRequest();
+    static uint32_t last_policy;
+    if (now - last_policy < 200) { delay(5); return; }              // DNS above runs every 5 ms, the rest every 200 ms
+    last_policy = now;
     int sta = WiFi.status() == WL_CONNECTED;
     apply(wp_step(&policy, now, sta, WiFi.softAPgetStationNum()));
     if (sta && !was_sta) {
@@ -135,5 +169,4 @@ void loop() {
                       (unsigned)spi_done, (unsigned)relay.link.rx_ok, (unsigned)relay.link.rx_bad, relay_open_count(&relay), (unsigned)ESP.getFreeHeap());
         last_log = now;
     }
-    delay(200);
 }
