@@ -19,6 +19,23 @@ extern "C" {
 }
 #include "config.h"
 
+#ifdef PINTEST
+// Wiring test build (pio run -e pintest): drives GPIO4, 5, 6 and 7 high one at a time, for 1, 2, 3 and 4 s,
+// and repeats. The Luckfox reads its four SPI pins as plain inputs (firmware/luckfox/config/pintest_read.sh) and
+// the length of each pulse tells which wire goes where. Nothing else runs.
+void setup() {
+    const int pins[4] = { PIN_SCK, PIN_MISO, PIN_MOSI, PIN_CS };
+    for (int i = 0; i < 4; i++) { pinMode(pins[i], OUTPUT); digitalWrite(pins[i], LOW); }
+    for (;;) {
+        for (int i = 0; i < 4; i++) {
+            digitalWrite(pins[i], HIGH); delay(1000 * (i + 1));
+            digitalWrite(pins[i], LOW); delay(1000);
+        }
+    }
+}
+void loop() {}
+#else
+
 // WiFi transmit power. The default (about 20 dBm) is what heats the C3 most; 11 dBm still covers a room.
 #ifndef WIFI_TX_POWER
 #define WIFI_TX_POWER WIFI_POWER_11dBm
@@ -230,3 +247,4 @@ void loop() {
         last_log = now;
     }
 }
+#endif  // PINTEST
