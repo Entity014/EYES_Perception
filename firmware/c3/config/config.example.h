@@ -18,3 +18,6 @@
 #define PIN_MOSI 6
 #define PIN_CS 7
 #define HTTP_PORT 80
+
+// WiFi transmit power (WIFI_POWER_19_5dBm ... WIFI_POWER_2dBm). Lower runs cooler and covers less distance.
+#define WIFI_TX_POWER WIFI_POWER_11dBm

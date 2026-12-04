@@ -17,6 +17,11 @@ extern "C" {
 }
 #include "config.h"
 
+// WiFi transmit power. The default (about 20 dBm) is what heats the C3 most; 11 dBm still covers a room.
+#ifndef WIFI_TX_POWER
+#define WIFI_TX_POWER WIFI_POWER_11dBm
+#endif
+
 static_assert(sizeof(AP_PASS) >= 9, "AP_PASS must be at least 8 characters (WPA2)");
 
 static relay_t relay;                                  // about 60 kB, static
@@ -24,6 +29,7 @@ WORD_ALIGNED_ATTR static uint8_t tx_buf[2][SL_FRAME];  // DMA buffers: word alig
 WORD_ALIGNED_ATTR static uint8_t rx_buf[2][SL_FRAME];
 static spi_slave_transaction_t trans[2];
 static volatile int link_up;
+static volatile uint8_t last_rx_head[12];             // first bytes of the last frame received, to diagnose wiring and alignment
 static volatile uint32_t spi_done;                     // completed SPI transactions: 0 means CS/CLK never reach the C3
 
 static void queue_trans(int i) {
@@ -64,6 +70,7 @@ static void link_task(void *) {
         if (r == ESP_OK && done) {
             spi_done++;
             int i = done == &trans[0] ? 0 : 1;
+            for (int k = 0; k < 12; k++) last_rx_head[k] = rx_buf[i][k];
             sl_receive(&relay.link, rx_buf[i], now);
             relay_service(&relay, now);
             queue_trans(i);
@@ -116,6 +123,7 @@ static void apply(wp_action_t a) {
         WiFi.softAPdisconnect(true);
         WiFi.mode(WIFI_STA);
         WiFi.setHostname(MDNS_NAME);
+        WiFi.setTxPower(WIFI_TX_POWER);
         WiFi.begin(STA_SSID, STA_PASS);
         break;
     case WP_AP_ONLY:
@@ -123,12 +131,14 @@ static void apply(wp_action_t a) {
         WiFi.disconnect(true);
         WiFi.mode(WIFI_AP);
         WiFi.softAP(AP_SSID, AP_PASS);
+        WiFi.setTxPower(WIFI_TX_POWER);
         start_names();
         Serial.printf("wifi: open http://%s/ or http://%s.local/ (any name works on this network)\n", WiFi.softAPIP().toString().c_str(), MDNS_NAME);
         break;
     case WP_AP_AND_STA:
         Serial.println("wifi: trying the home network again, own network stays up");
         WiFi.mode(WIFI_AP_STA);
+        WiFi.setTxPower(WIFI_TX_POWER);
         WiFi.begin(STA_SSID, STA_PASS);
         break;
     }
@@ -165,8 +175,9 @@ void loop() {
     }
     was_sta = sta;
     if (now - last_log >= (link_up ? 30000u : 5000u)) {
-        Serial.printf("status: link %s, spi transactions %u, frames ok %u bad %u, %d connection(s), heap %u\n", link_up ? "up" : "down",
-                      (unsigned)spi_done, (unsigned)relay.link.rx_ok, (unsigned)relay.link.rx_bad, relay_open_count(&relay), (unsigned)ESP.getFreeHeap());
+        Serial.printf("status: link %s, spi transactions %u, frames ok %u bad %u, %d connection(s), heap %u, chip %.1f C, rx %02x %02x %02x %02x %02x %02x %02x %02x\n", link_up ? "up" : "down",
+                      (unsigned)spi_done, (unsigned)relay.link.rx_ok, (unsigned)relay.link.rx_bad, relay_open_count(&relay), (unsigned)ESP.getFreeHeap(),
+                      temperatureRead(), last_rx_head[0], last_rx_head[1], last_rx_head[2], last_rx_head[3], last_rx_head[4], last_rx_head[5], last_rx_head[6], last_rx_head[7]);
         last_log = now;
     }
 }
