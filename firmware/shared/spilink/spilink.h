@@ -14,7 +14,7 @@
 #define SL_HDR 8
 #define SL_MAX_PAYLOAD 1014
 #define SL_WIN 4        /* frames in flight */
-#define SL_QUEUE 8      /* messages waiting to be sent or acked; must be >= SL_WIN */
+#define SL_QUEUE 10     /* messages waiting to be sent or acked; must be >= SL_WIN + 4 so data keeps the window full */
 #define SL_STALL 8      /* transactions without ack progress before sending again from the oldest unacked */
 #define SL_SILENCE_MS 3000
 
@@ -35,7 +35,7 @@ struct sl {
     int running;                   /* 0 = RESYNC (exchanging RESET), 1 = RUN */
     uint8_t my_gen, peer_gen;      /* peer_gen 0 = not learned yet */
     uint32_t tx_acked, tx_next, tx_hi, tx_count, rx_expect;
-    int stall, rx_more;
+    int stall, rx_more, reset_hits;
     uint32_t last_rx_ms;
     sl_msg_t q[SL_QUEUE];
 };

@@ -113,7 +113,7 @@ int main(int argc, char **argv) {
         }
         xfers++;
         sl_receive(&r.link, rx, now_ms());
-        relay_service(&r);
+        relay_service(&r, now_ms());
         now = now_ms();
         if (now - last_tick >= 100) { sl_tick(&r.link, now); last_tick = now; }
         int running = sl_running(&r.link);

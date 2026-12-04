@@ -19,7 +19,7 @@ static uint8_t next_gen(uint8_t g) { return (uint8_t)(g % 255 + 1); }   /* 1..25
 
 static void clear_counters(sl_t *l) {
     l->tx_acked = l->tx_next = l->tx_hi = l->tx_count = l->rx_expect = 0;
-    l->stall = l->rx_more = 0;
+    l->stall = l->rx_more = l->reset_hits = 0;
 }
 
 void sl_init(sl_t *l, void *ctx, int (*on_msg)(void *, int, int, const uint8_t *, size_t),
@@ -91,7 +91,11 @@ void sl_receive(sl_t *l, const uint8_t *in, uint32_t now_ms) {
     if (type == SL_RESET) {
         if (len || gen == 0) return;
         if (l->running) {
-            if (gen == l->peer_gen) return;      /* the tail of the handshake we already finished */
+            if (gen == l->peer_gen) {
+                /* The tail of our own handshake carries RSACK. A RESET without it, three times in a row, is a peer
+                 * that restarted and picked the same generation (a lone stale copy never repeats three times). */
+                if ((flags & FL_RSACK) || ++l->reset_hits < 3) return;
+            }
             enter_resync(l);                     /* the peer restarted */
         }
         l->peer_gen = gen;
@@ -112,6 +116,7 @@ void sl_receive(sl_t *l, const uint8_t *in, uint32_t now_ms) {
         l->stall = 0;
     }
     l->rx_more = (flags & FL_MORE) != 0;
+    l->reset_hits = 0;
     if (type == SL_IDLE) return;
     if (seq != (uint8_t)l->rx_expect) return;    /* a duplicate or a gap: the peer sends again from its oldest unacked */
     if (l->on_msg(l->ctx, type, chan, in + SL_HDR, len) == 0) l->rx_expect++;

@@ -208,6 +208,34 @@ static void silence_restarts_the_link(void) {
     CHECK_EQ(A.bad + B.bad, 0);
 }
 
+static void restart_with_the_same_generation(void) {
+    setup(&A, &B, &FA, &FB, 0, 0, 0);
+    for (int i = 0; i < 8; i++) xfer(&A, &B, &FA, &FB, 1000);
+    CHECK(sl_running(&A.l) && sl_running(&B.l));
+    uint32_t resets = A.resets;
+    end_init(&B, (uint8_t)(200 + g_seed * 5), 2000);                    /* the same seed, so the same generation byte */
+    int guard = 0;
+    while (!(sl_running(&A.l) && sl_running(&B.l)) && guard++ < 100) xfer(&A, &B, &FA, &FB, 2000);
+    CHECK(sl_running(&A.l) && sl_running(&B.l));                        /* it used to hang here forever */
+    CHECK_EQ(A.resets, resets + 1);
+    CHECK(run(&A, &B, &FA, &FB, 20000, 50000) > 0);
+    CHECK_EQ(A.bad + B.bad, 0);
+}
+
+static void a_stale_reset_copy_does_not_restart_the_link(void) {
+    setup(&A, &B, &FA, &FB, 0, 0, 0);
+    uint8_t first[SL_FRAME], f[SL_FRAME];
+    sl_prepare(&B.l, first);                                            /* a RESET without RSACK, as B sends before it knows A */
+    for (int i = 0; i < 8; i++) xfer(&A, &B, &FA, &FB, 1000);
+    CHECK(sl_running(&A.l));
+    sl_receive(&A.l, first, 1000);                                      /* one stale copy */
+    xfer(&A, &B, &FA, &FB, 1000);
+    sl_receive(&A.l, first, 1000);                                      /* and another, with a good frame between */
+    CHECK(sl_running(&A.l));
+    CHECK_EQ(A.resets, 0);
+    (void)f;
+}
+
 static void bad_frames_are_ignored(void) {
     setup(&A, &B, &FA, &FB, 0, 0, 0);
     for (int i = 0; i < 6; i++) xfer(&A, &B, &FA, &FB, 1000);
@@ -234,4 +262,5 @@ static void bad_frames_are_ignored(void) {
 
 TEST_MAIN(RUN(crc_vector); RUN(handshake); RUN(one_message); RUN(clean_link_is_full_speed);
           RUN(lossy_link_delivers_everything); RUN(busy_receiver_loses_nothing); RUN(peer_restart_is_noticed);
-          RUN(master_restart_is_noticed); RUN(silence_restarts_the_link); RUN(bad_frames_are_ignored))
+          RUN(master_restart_is_noticed); RUN(silence_restarts_the_link); RUN(restart_with_the_same_generation);
+          RUN(a_stale_reset_copy_does_not_restart_the_link); RUN(bad_frames_are_ignored))
