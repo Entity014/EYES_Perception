@@ -95,11 +95,22 @@ int main(int argc, char **argv) {
     fprintf(stderr, "linkd: %s at %u Hz, camd on 127.0.0.1:%d%s\n", dev, (unsigned)hz, port, selftest_s ? ", self test" : "");
 
     uint32_t last_tick = t0, last_log = t0, xfers = 0, xfer_errors = 0, resets_seen = 0;
+    uint8_t first_rx[16] = { 0 };
+    int have_first = 0;
     int was_running = 0;
     uint32_t test_start = 0;
     while (!stop_requested) {
         uint8_t tx[SL_FRAME], rx[SL_FRAME];
         uint32_t now = now_ms();
+        if (selftest_s && !test_start && (uint32_t)(now - t0) > 10000) {
+            printf("selftest: the link did not come up in 10 s. %u frames valid, %u invalid out of %u. First bytes read from the C3: ",
+                   (unsigned)r.link.rx_ok, (unsigned)r.link.rx_bad, (unsigned)xfers);
+            for (int i = 0; i < 16; i++) printf("%02x ", first_rx[i]);
+            printf("\n(all 00 = MISO not connected or low; all ff = C3 not answering; a5 ... = frames arrive but fail the CRC)\n");
+            relay_close(&r);
+            close(fd);
+            return 1;
+        }
         if (selftest_s && sl_running(&r.link)) {
             if (!test_start) test_start = now;
             if (now - test_start >= (uint32_t)selftest_s * 1000u) break;
@@ -112,6 +123,7 @@ int main(int argc, char **argv) {
             continue;
         }
         xfers++;
+        if (!have_first) { memcpy(first_rx, rx, sizeof first_rx); have_first = 1; }
         sl_receive(&r.link, rx, now_ms());
         relay_service(&r, now_ms());
         now = now_ms();
@@ -122,7 +134,7 @@ int main(int argc, char **argv) {
             if (!running) resets_seen++;
             was_running = running;
         }
-        if (now - last_log >= 60000) { fprintf(stderr, "linkd: %u transfers, %d channels open\n", (unsigned)xfers, relay_open_count(&r)); last_log = now; }
+        if (now - last_log >= (running ? 60000u : 10000u)) { fprintf(stderr, "linkd: %u transfers, frames ok %u bad %u, link %s, %d channels open\n", (unsigned)xfers, (unsigned)r.link.rx_ok, (unsigned)r.link.rx_bad, running ? "up" : "down", relay_open_count(&r)); last_log = now; }
         if (!sl_busy(&r.link)) usleep(2000);
     }
     if (selftest_s) {

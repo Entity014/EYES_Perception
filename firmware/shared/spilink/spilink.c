@@ -80,12 +80,13 @@ void sl_prepare(sl_t *l, uint8_t *out) {
 }
 
 void sl_receive(sl_t *l, const uint8_t *in, uint32_t now_ms) {
-    if (in[0] != MAGIC) return;
-    if (sl_crc16(in, SL_FRAME - 2) != (uint16_t)((in[SL_FRAME - 2] << 8) | in[SL_FRAME - 1])) return;
+    if (in[0] != MAGIC ||
+        sl_crc16(in, SL_FRAME - 2) != (uint16_t)((in[SL_FRAME - 2] << 8) | in[SL_FRAME - 1])) { l->rx_bad++; return; }
     int type = in[1] & 0x0F, flags = in[1] & 0xF0, chan = in[2];
     uint8_t seq = in[3], ack = in[4], gen = in[5];
     size_t len = (size_t)in[6] | ((size_t)in[7] << 8);
-    if (len > SL_MAX_PAYLOAD || type > SL_CREDIT) return;
+    if (len > SL_MAX_PAYLOAD || type > SL_CREDIT) { l->rx_bad++; return; }
+    l->rx_ok++;
     l->last_rx_ms = now_ms;
 
     if (type == SL_RESET) {

@@ -22,6 +22,7 @@ WORD_ALIGNED_ATTR static uint8_t tx_buf[2][SL_FRAME];  // DMA buffers: word alig
 WORD_ALIGNED_ATTR static uint8_t rx_buf[2][SL_FRAME];
 static spi_slave_transaction_t trans[2];
 static volatile int link_up;
+static volatile uint32_t spi_done;                     // completed SPI transactions: 0 means CS/CLK never reach the C3
 
 static void queue_trans(int i) {
     sl_prepare(&relay.link, tx_buf[i]);
@@ -59,6 +60,7 @@ static void link_task(void *) {
         esp_err_t r = spi_slave_get_trans_result(SPI2_HOST, &done, pdMS_TO_TICKS(100));
         uint32_t now = millis();
         if (r == ESP_OK && done) {
+            spi_done++;
             int i = done == &trans[0] ? 0 : 1;
             sl_receive(&relay.link, rx_buf[i], now);
             relay_service(&relay, now);
@@ -128,8 +130,9 @@ void loop() {
         Serial.printf("wifi: home network, open http://%s/ or http://%s.local/\n", WiFi.localIP().toString().c_str(), MDNS_NAME);
     }
     was_sta = sta;
-    if (now - last_log >= 30000) {
-        Serial.printf("status: link %s, %d connection(s), heap %u\n", link_up ? "up" : "down", relay_open_count(&relay), (unsigned)ESP.getFreeHeap());
+    if (now - last_log >= (link_up ? 30000u : 5000u)) {
+        Serial.printf("status: link %s, spi transactions %u, frames ok %u bad %u, %d connection(s), heap %u\n", link_up ? "up" : "down",
+                      (unsigned)spi_done, (unsigned)relay.link.rx_ok, (unsigned)relay.link.rx_bad, relay_open_count(&relay), (unsigned)ESP.getFreeHeap());
         last_log = now;
     }
     delay(200);

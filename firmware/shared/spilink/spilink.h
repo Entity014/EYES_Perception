@@ -36,6 +36,7 @@ struct sl {
     uint8_t my_gen, peer_gen;      /* peer_gen 0 = not learned yet */
     uint32_t tx_acked, tx_next, tx_hi, tx_count, rx_expect;
     int stall, rx_more, reset_hits;
+    uint32_t rx_ok, rx_bad;        /* frames that passed / failed the magic, CRC and length checks (for diagnosing wiring) */
     uint32_t last_rx_ms;
     sl_msg_t q[SL_QUEUE];
 };
