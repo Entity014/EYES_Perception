@@ -14,9 +14,12 @@ typedef enum { WP_TRY_STA, WP_STA_UP, WP_AP, WP_AP_RETRY } wp_state_t;
 typedef struct {
     wp_state_t state;
     int sta_configured;        /* a home network name was set */
+    int ap_allowed;            /* the camera may open its own network when the home network is missing */
     uint32_t since_ms;         /* when the current state or the current wait began */
 } wp_t;
 
-/* Returns the first action to take (join the home network, or open the camera's own network when none is set). */
-wp_action_t wp_start(wp_t *w, int sta_configured, uint32_t now_ms);
+/* Returns the first action to take (join the home network, or open the camera's own network when none is set).
+ * With ap_allowed = 0 the camera never opens its own network and tries the home network again and again; that is
+ * ignored when no home network is set, because the camera would then be unreachable. */
+wp_action_t wp_start(wp_t *w, int sta_configured, int ap_allowed, uint32_t now_ms);
 wp_action_t wp_step(wp_t *w, uint32_t now_ms, int sta_connected, int ap_clients);

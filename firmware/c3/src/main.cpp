@@ -37,6 +37,11 @@ void loop() {}
 #else
 
 // WiFi transmit power. The default (about 20 dBm) is what heats the C3 most; 11 dBm still covers a room.
+// 1 = open the camera's own network when the home network cannot be joined; 0 = never, keep trying the home network.
+#ifndef ALLOW_OWN_NETWORK
+#define ALLOW_OWN_NETWORK 1
+#endif
+
 #ifndef WIFI_TX_POWER
 #define WIFI_TX_POWER WIFI_POWER_11dBm
 #endif
@@ -204,7 +209,12 @@ void setup() {
     Serial.begin(115200);
     delay(300);
     Serial.printf("eyes-cam c3: starting (last reset: %s)\n", reset_name());
-    wp_action_t first = wp_start(&policy, STA_SSID[0] != 0, millis());
+    // Say why the home network was refused (wrong password, network not found, 5 GHz only ...), without printing its name.
+    WiFi.onEvent([](arduino_event_id_t, arduino_event_info_t info) {
+        Serial.printf("wifi: home network not joined, reason %d (%s)\n", (int)info.wifi_sta_disconnected.reason,
+                      WiFi.disconnectReasonName((wifi_err_reason_t)info.wifi_sta_disconnected.reason));
+    }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
+    wp_action_t first = wp_start(&policy, STA_SSID[0] != 0, ALLOW_OWN_NETWORK, millis());
     apply(first);
     if (relay_init(&relay, RELAY_SERVER, HTTP_PORT, (uint8_t)esp_random(), millis()) != 0) {
         Serial.println("relay: cannot listen, restarting");

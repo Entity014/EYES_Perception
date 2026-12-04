@@ -9,6 +9,11 @@
 #define AP_SSID "EYES-CAM"
 #define AP_PASS "change-me-please"
 
+// 1 = if the home network cannot be joined, open the camera's own network (EYES-CAM) as a fallback.
+// 0 = never broadcast: keep trying the home network. Then, if the home network is wrong or gone, the camera
+// is unreachable over WiFi until it is fixed (USB to the Luckfox still works).
+#define ALLOW_OWN_NETWORK 1
+
 // On the home network the camera is reachable as http://eyes-cam.local/
 #define MDNS_NAME "eyes-cam"
 
