@@ -53,3 +53,9 @@ The SD card holds the whole system (the Pico Mini A has no onboard flash). To se
    After the first boot, `make deploy` (step 4) sets `max_used_mb=50000` in `/userdata/camd.conf` to match the bigger partition.
 3. Boot the board. Then fix the home directory (the image ships `/root` owned by uid 1005, so sshd ignores keys) and add your key, using the default password `luckfox`: `ssh root@172.32.0.93 'chown root:root /root && chmod 700 /root'`, then `ssh-copy-id root@172.32.0.93`.
 4. Run `make deploy-rkipc` and then `make deploy` in `firmware/luckfox/camd/`.
+
+## SPI for the C3 WiFi link
+
+`enable-spi.sh` (run on the board: `ssh root@172.32.0.93 'sh -s' < enable-spi.sh`) turns on SPI0 on pins 6-9
+through the image's `luckfox-config`; the setting lives in `/etc/luckfox.cfg` and is reapplied at every boot. After
+flashing a new card, run it again. Wiring and the link itself: `firmware/c3/README.md`.

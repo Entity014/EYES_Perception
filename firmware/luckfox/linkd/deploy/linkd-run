@@ -1,0 +1,6 @@
+#!/bin/sh
+# Started by /etc/inittab (::respawn:/usr/bin/linkd-run); init starts it again when it exits.
+# linkd's messages go to syslog: /var/log/messages. `make selftest` creates /tmp/linkd.paused to free the SPI device.
+if [ -e /tmp/linkd.paused ]; then sleep 2; exit 0; fi
+/usr/bin/linkd -d /dev/spidev0.0 -p 80 2>&1 | logger -t linkd
+sleep 5   # linkd that exits at once (no spidev yet) must not spin the CPU in a respawn loop

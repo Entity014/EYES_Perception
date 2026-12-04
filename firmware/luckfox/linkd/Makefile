@@ -20,4 +20,20 @@ $(BUILD):
 	mkdir -p $(BUILD)
 clean:
 	rm -rf $(BUILD)
-.PHONY: all host arm clean
+
+# ---- board ----
+BOARD ?= root@172.32.0.93
+SSH   ?= ssh -o ConnectTimeout=5
+SCP   ?= scp -O -o ConnectTimeout=5
+
+# Binary and wrapper, plus (once) the inittab respawn line. Needs /dev/spidev0.0 on the board.
+deploy: $(BUILD)/linkd-arm
+	$(SCP) $(BUILD)/linkd-arm $(BOARD):/usr/bin/linkd.new
+	$(SCP) deploy/linkd-run $(BOARD):/usr/bin/linkd-run.new
+	$(SSH) $(BOARD) 'sh -s' < deploy/install.sh
+
+# 10 s of known data to the C3 and back: prints mismatches and throughput.
+selftest:
+	$(SSH) $(BOARD) 'sh -s' < deploy/selftest.sh
+
+.PHONY: all host arm clean deploy selftest
