@@ -5,6 +5,7 @@
 #include <Arduino.h>
 #include <DNSServer.h>
 #include <ESPmDNS.h>
+#include <WebServer.h>
 #include <WiFi.h>
 #include "esp_netif.h"
 
@@ -29,6 +30,7 @@ WORD_ALIGNED_ATTR static uint8_t tx_buf[2][SL_FRAME];  // DMA buffers: word alig
 WORD_ALIGNED_ATTR static uint8_t rx_buf[2][SL_FRAME];
 static spi_slave_transaction_t trans[2];
 static volatile int link_up;
+static WebServer diag(8080);                          // plain-text status for debugging over WiFi: http://192.168.4.1:8080/
 static volatile uint8_t last_rx_head[12];             // first bytes of the last frame received, to diagnose wiring and alignment
 static volatile uint32_t spi_done;                     // completed SPI transactions: 0 means CS/CLK never reach the C3
 
@@ -83,6 +85,29 @@ static void link_task(void *) {
         }
         link_up = sl_running(&relay.link);
     }
+}
+
+static const char *reset_name() {
+    switch (esp_reset_reason()) {
+    case ESP_RST_POWERON: return "power on";
+    case ESP_RST_SW: return "software restart";
+    case ESP_RST_PANIC: return "crash (panic)";
+    case ESP_RST_INT_WDT: case ESP_RST_TASK_WDT: case ESP_RST_WDT: return "watchdog";
+    case ESP_RST_BROWNOUT: return "BROWNOUT (supply voltage too low)";
+    default: return "other";
+    }
+}
+
+static void diag_page() {
+    char b[640];
+    snprintf(b, sizeof b,
+             "uptime %lu s\nlast reset: %s\nlink: %s\nspi transactions: %u\nframes ok: %u\nframes bad: %u\nframes resent: %u\n"
+             "last frame, first bytes: %02x %02x %02x %02x %02x %02x %02x %02x\nopen connections: %d\nwifi stations: %d\nheap: %u\nchip: %.1f C\n",
+             (unsigned long)(millis() / 1000), reset_name(), link_up ? "up" : "down", (unsigned)spi_done, (unsigned)relay.link.rx_ok,
+             (unsigned)relay.link.rx_bad, (unsigned)relay.link.resends, last_rx_head[0], last_rx_head[1], last_rx_head[2], last_rx_head[3],
+             last_rx_head[4], last_rx_head[5], last_rx_head[6], last_rx_head[7], relay_open_count(&relay), WiFi.softAPgetStationNum(),
+             (unsigned)ESP.getFreeHeap(), temperatureRead());
+    diag.send(200, "text/plain", b);
 }
 
 // ---- WiFi: the policy decides, this applies ----
@@ -147,7 +172,7 @@ static void apply(wp_action_t a) {
 void setup() {
     Serial.begin(115200);
     delay(300);
-    Serial.println("eyes-cam c3: starting");
+    Serial.printf("eyes-cam c3: starting (last reset: %s)\n", reset_name());
     wp_action_t first = wp_start(&policy, STA_SSID[0] != 0, millis());
     apply(first);
     if (relay_init(&relay, RELAY_SERVER, HTTP_PORT, (uint8_t)esp_random(), millis()) != 0) {
@@ -155,6 +180,8 @@ void setup() {
         delay(1000);
         ESP.restart();
     }
+    diag.on("/", diag_page);
+    diag.begin();
     xTaskCreate(link_task, "link", 8192, nullptr, 10, nullptr);
 }
 
@@ -163,6 +190,7 @@ void loop() {
     static int was_sta;
     uint32_t now = millis();
     if (dns_on) dns.processNextRequest();
+    diag.handleClient();
     static uint32_t last_policy;
     if (now - last_policy < 200) { delay(5); return; }              // DNS above runs every 5 ms, the rest every 200 ms
     last_policy = now;
