@@ -11,7 +11,7 @@
 #include "rtp_h264.h"
 
 #define HUB_MAX_CLIENTS 3
-#define HUB_BACKLOG_MAX (192u * 1024u)   /* ~2 s at 0.7 Mbps; one 25-250 KB IDR still fits */
+#define HUB_BACKLOG_MAX (96u * 1024u)    /* ~0.25 s at the C3 link's 390 kB/s. Measured 2026-12-04: IDR 8-10 KB, P frames 4 KB (max 25 KB) at 1.1 Mbps; a 2 Mbps CBR burst stays well below this */
 
 typedef struct {
     /* returns 0 if queued, -1 if not */

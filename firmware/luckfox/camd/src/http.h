@@ -13,11 +13,11 @@
 #define HTTP_OBUF_KEEP (64u * 1024u)        /* a drained output buffer larger than this is freed */
 #define HTTP_FILE_CHUNK (256u * 1024u)      /* most file bytes sent per flush (one SD read per POLLOUT) */
 /* Queued-output cap for WebSocket connections, checked by http_ws_send(). The live hub stops
- * sending to a viewer whose backlog exceeds HUB_BACKLOG_MAX (192 KiB), so the most a viewer
+ * sending to a viewer whose backlog exceeds HUB_BACKLOG_MAX (96 KiB), so the most a viewer
  * can hold is that plus one maximum fragment (RTP_H264_AU_MAX, 1 MiB) plus meta, init and
  * frame headers (< 4 KiB). Written as a number so http.c does not depend on the hub;
  * main.c checks it against the hub constants at compile time. */
-#define HTTP_WS_OBUF_MAX ((192u + 1024u + 4u) * 1024u)
+#define HTTP_WS_OBUF_MAX ((96u + 1024u + 4u) * 1024u)
 #define HTTP_IDLE_MS 15000                  /* HTTP connection with no traffic is closed */
 #define HTTP_WS_IDLE_MS 60000               /* WebSocket with no traffic (sends count) is closed */
 
