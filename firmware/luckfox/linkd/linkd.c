@@ -2,7 +2,7 @@
  * It is the SPI master: it clocks one 1024-byte frame to the C3 and reads one back, over and over, and
  * relays the TCP connections the C3 accepts to camd on 127.0.0.1.
  *
- * usage: linkd [-d /dev/spidev0.0] [-s 5000000] [-p 80] [--selftest SECONDS]
+ * usage: linkd [-d /dev/spidev0.0] [-s 4000000] [-p 80] [--selftest SECONDS]
  * --selftest: send test data to the C3, which echoes it back unchanged; print errors and throughput. */
 #include <errno.h>
 #include <fcntl.h>
@@ -70,14 +70,14 @@ static void selftest_feed(relay_t *r) {
 
 int main(int argc, char **argv) {
     const char *dev = "/dev/spidev0.0";
-    uint32_t hz = 5000000;
+    uint32_t hz = 4000000;
     int port = 80, selftest_s = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-d") && i + 1 < argc) dev = argv[++i];
         else if (!strcmp(argv[i], "-s") && i + 1 < argc) hz = (uint32_t)atoi(argv[++i]);
         else if (!strcmp(argv[i], "-p") && i + 1 < argc) port = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--selftest") && i + 1 < argc) selftest_s = atoi(argv[++i]);
-        else { fprintf(stderr, "usage: linkd [-d /dev/spidev0.0] [-s 5000000] [-p 80] [--selftest SECONDS]\n"); return 2; }
+        else { fprintf(stderr, "usage: linkd [-d /dev/spidev0.0] [-s 4000000] [-p 80] [--selftest SECONDS]\n"); return 2; }
     }
     signal(SIGPIPE, SIG_IGN);
     struct sigaction sa;

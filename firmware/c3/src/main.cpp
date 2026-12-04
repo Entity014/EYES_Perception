@@ -148,6 +148,30 @@ static void diag_page() {
 
 // ---- WiFi: the policy decides, this applies ----
 static wp_t policy;
+static volatile bool explain_scan;                   // set by the WiFi event, done in loop() (a scan blocks)
+
+// One scan after the first "network not found": is our home network visible at all, and under what name?
+static bool contains_nocase(String hay, String needle) {
+    hay.toLowerCase(); needle.toLowerCase();
+    hay.replace(" ", ""); needle.replace(" ", "");
+    return needle.length() && (hay.indexOf(needle) >= 0 || needle.indexOf(hay) >= 0);
+}
+static void explain_missing_network() {
+    int n = WiFi.scanNetworks(false, true);
+    int hidden = 0, near = 0;
+    for (int i = 0; i < n; i++) if (WiFi.SSID(i).length() == 0) hidden++;
+    Serial.printf("scan: %d networks on 2.4 GHz, %d with a hidden name; the configured name is %u characters long\n", n, hidden, (unsigned)strlen(STA_SSID));
+    for (int i = 0; i < n; i++) {
+        String name = WiFi.SSID(i);
+        if (name.length() && contains_nocase(name, STA_SSID)) {
+            near++;
+            Serial.printf("scan: similar name '%s', channel %d, signal %d dBm, %s the configured name\n", name.c_str(), WiFi.channel(i), WiFi.RSSI(i),
+                          name.equals(STA_SSID) ? "EXACTLY" : "NOT exactly");
+        }
+    }
+    if (!near) Serial.println("scan: no network with a name like the configured one is visible on 2.4 GHz (5 GHz only? hidden? too far? name typed differently?)");
+    WiFi.scanDelete();
+}
 static DNSServer dns;                      // own-network mode: every name resolves to the camera
 static bool dns_on;
 
@@ -213,6 +237,8 @@ void setup() {
     WiFi.onEvent([](arduino_event_id_t, arduino_event_info_t info) {
         Serial.printf("wifi: home network not joined, reason %d (%s)\n", (int)info.wifi_sta_disconnected.reason,
                       WiFi.disconnectReasonName((wifi_err_reason_t)info.wifi_sta_disconnected.reason));
+        static bool scanned;
+        if (!scanned && info.wifi_sta_disconnected.reason == WIFI_REASON_NO_AP_FOUND) { scanned = true; explain_scan = true; }
     }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
     wp_action_t first = wp_start(&policy, STA_SSID[0] != 0, ALLOW_OWN_NETWORK, millis());
     apply(first);
@@ -232,6 +258,7 @@ void loop() {
     uint32_t now = millis();
     if (dns_on) dns.processNextRequest();
     diag.handleClient();
+    if (explain_scan) { explain_scan = false; explain_missing_network(); }
     static uint32_t last_policy;
     if (now - last_policy < 200) { delay(5); return; }              // DNS above runs every 5 ms, the rest every 200 ms
     last_policy = now;
