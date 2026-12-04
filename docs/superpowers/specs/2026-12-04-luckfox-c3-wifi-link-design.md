@@ -1,7 +1,7 @@
 # Luckfox Pico Mini A + ESP32-C3: WiFi link over SPI
 
 **Date:** 2026-12-04
-**Status:** design, awaiting review
+**Status:** approved; shared code, linkd and C3 firmware built and tested on the PC; hardware bring-up pending
 **Builds on:** `2026-11-09-luckfox-camd-design.md` (camd, live view, recording, downloads). camd does not change.
 
 ## 1. Goal
@@ -73,10 +73,10 @@ Each SPI transaction exchanges one 1024-byte frame in each direction at the same
 
 ## 6. Luckfox side bring-up (spike S1, needs the board)
 
-Pins 6–9 default to PWM and GPIO functions. SPI0 on mux group M0 must be enabled. The image has `S99luckfoxconfigload` and `S99luckfoxcustomoverlay`, which suggest a device-tree overlay mechanism that needs no kernel build. This is not yet verified.
+Pins 6-9 default to PWM functions. The image ships `luckfox-config` (read from the rootfs image on 2026-12-04, not yet run on the board): at every boot `S99luckfoxconfigload` runs `luckfox-config load`, which reads `/etc/luckfox.cfg` and, for `SPI0_M0_STATUS=1`, applies a device-tree overlay that enables `spi@ff500000` and its `spidev@0` and switches the four pins from PWM to SPI. No kernel or boot image build is needed. `firmware/luckfox/config/enable-spi.sh` sets the keys and runs `luckfox-config load`.
 
-- **Pass:** `/dev/spidev0.0` exists and a 1024-byte full-duplex ioctl succeeds on the board.
-- **Fallback if the image cannot enable SPI0:** a bit-banged SPI master on the same pins from userspace GPIO. It would run at roughly 100–200 kB/s, enough for live view but too slow for downloads. This changes the throughput numbers only, not the protocol. The decision is made after the spike.
+- **Pass:** `/dev/spidev0.0` exists and `linkd --selftest` completes a 10 s run.
+- **Fallback if the overlay does not work:** a bit-banged SPI master on the same pins from userspace GPIO, at roughly 100-200 kB/s. That would change the throughput numbers only, not the protocol.
 
 ## 7. Testing
 
