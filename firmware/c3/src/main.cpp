@@ -1,0 +1,136 @@
+// ESP32-C3 end of the Luckfox WiFi link (spec 2026-12-04).
+// The C3 is the SPI slave: it exchanges one 1024-byte frame with the Luckfox per transaction, accepts TCP
+// connections from phones on HTTP_PORT and relays them to camd through the link (shared/relay).
+// One task owns the link and the relay, so none of that code needs a lock.
+#include <Arduino.h>
+#include <ESPmDNS.h>
+#include <WiFi.h>
+
+extern "C" {
+#include "driver/gpio.h"
+#include "driver/spi_slave.h"
+#include "esp_random.h"
+#include "relay.h"
+#include "wifipolicy.h"
+}
+#include "config.h"
+
+static_assert(sizeof(AP_PASS) >= 9, "AP_PASS must be at least 8 characters (WPA2)");
+
+static relay_t relay;                                  // about 60 kB, static
+WORD_ALIGNED_ATTR static uint8_t tx_buf[2][SL_FRAME];  // DMA buffers: word aligned, internal RAM
+WORD_ALIGNED_ATTR static uint8_t rx_buf[2][SL_FRAME];
+static spi_slave_transaction_t trans[2];
+static volatile int link_up;
+
+static void queue_trans(int i) {
+    sl_prepare(&relay.link, tx_buf[i]);
+    memset(&trans[i], 0, sizeof trans[i]);
+    trans[i].length = SL_FRAME * 8;
+    trans[i].tx_buffer = tx_buf[i];
+    trans[i].rx_buffer = rx_buf[i];
+    spi_slave_queue_trans(SPI2_HOST, &trans[i], portMAX_DELAY);
+}
+
+// Two transactions are always queued, so the master finds a buffer ready even while one is being processed.
+static void link_task(void *) {
+    spi_bus_config_t bus = {};
+    bus.mosi_io_num = PIN_MOSI;
+    bus.miso_io_num = PIN_MISO;
+    bus.sclk_io_num = PIN_SCK;
+    bus.quadwp_io_num = -1;
+    bus.quadhd_io_num = -1;
+    bus.max_transfer_sz = SL_FRAME;
+    spi_slave_interface_config_t slv = {};
+    slv.mode = 0;
+    slv.spics_io_num = PIN_CS;
+    slv.queue_size = 2;
+    esp_err_t e = spi_slave_initialize(SPI2_HOST, &bus, &slv, SPI_DMA_CH_AUTO);
+    if (e != ESP_OK) {
+        Serial.printf("link: spi_slave_initialize failed: %d\n", (int)e);
+        vTaskDelete(nullptr);
+    }
+    gpio_set_pull_mode((gpio_num_t)PIN_CS, GPIO_PULLUP_ONLY);   // idle high if the master is not wired or off
+    queue_trans(0);
+    queue_trans(1);
+    uint32_t last_tick = millis();
+    for (;;) {
+        spi_slave_transaction_t *done = nullptr;
+        esp_err_t r = spi_slave_get_trans_result(SPI2_HOST, &done, pdMS_TO_TICKS(100));
+        uint32_t now = millis();
+        if (r == ESP_OK && done) {
+            int i = done == &trans[0] ? 0 : 1;
+            sl_receive(&relay.link, rx_buf[i], now);
+            relay_service(&relay, now);
+            queue_trans(i);
+        } else {
+            relay_service(&relay, now);                // no master clocking: still keep sockets served
+        }
+        if (now - last_tick >= 100) {
+            sl_tick(&relay.link, now);
+            last_tick = now;
+        }
+        link_up = sl_running(&relay.link);
+    }
+}
+
+// ---- WiFi: the policy decides, this applies ----
+static wp_t policy;
+
+static void apply(wp_action_t a) {
+    switch (a) {
+    case WP_NONE: return;
+    case WP_STA_ONLY:
+        Serial.println("wifi: joining the home network");
+        WiFi.softAPdisconnect(true);
+        WiFi.mode(WIFI_STA);
+        WiFi.setHostname(MDNS_NAME);
+        WiFi.begin(STA_SSID, STA_PASS);
+        break;
+    case WP_AP_ONLY:
+        Serial.println("wifi: own network " AP_SSID);
+        WiFi.disconnect(true);
+        WiFi.mode(WIFI_AP);
+        WiFi.softAP(AP_SSID, AP_PASS);
+        Serial.printf("wifi: open http://%s/\n", WiFi.softAPIP().toString().c_str());
+        break;
+    case WP_AP_AND_STA:
+        Serial.println("wifi: trying the home network again, own network stays up");
+        WiFi.mode(WIFI_AP_STA);
+        WiFi.begin(STA_SSID, STA_PASS);
+        break;
+    }
+}
+
+void setup() {
+    Serial.begin(115200);
+    delay(300);
+    Serial.println("eyes-cam c3: starting");
+    wp_action_t first = wp_start(&policy, STA_SSID[0] != 0, millis());
+    apply(first);
+    if (relay_init(&relay, RELAY_SERVER, HTTP_PORT, (uint8_t)esp_random(), millis()) != 0) {
+        Serial.println("relay: cannot listen, restarting");
+        delay(1000);
+        ESP.restart();
+    }
+    xTaskCreate(link_task, "link", 8192, nullptr, 10, nullptr);
+}
+
+void loop() {
+    static uint32_t last_log;
+    static int was_sta;
+    uint32_t now = millis();
+    int sta = WiFi.status() == WL_CONNECTED;
+    apply(wp_step(&policy, now, sta, WiFi.softAPgetStationNum()));
+    if (sta && !was_sta) {
+        MDNS.end();
+        MDNS.begin(MDNS_NAME);
+        Serial.printf("wifi: home network, open http://%s/ or http://%s.local/\n", WiFi.localIP().toString().c_str(), MDNS_NAME);
+    }
+    was_sta = sta;
+    if (now - last_log >= 30000) {
+        Serial.printf("status: link %s, %d connection(s), heap %u\n", link_up ? "up" : "down", relay_open_count(&relay), (unsigned)ESP.getFreeHeap());
+        last_log = now;
+    }
+    delay(200);
+}

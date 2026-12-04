@@ -5,3 +5,4 @@
 .claude/
 .codegraph/
 firmware/xiao/config/config.h
+firmware/c3/config/config.h

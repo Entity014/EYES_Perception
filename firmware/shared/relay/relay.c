@@ -4,8 +4,8 @@
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
-#include <poll.h>
 #include <string.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -178,10 +178,13 @@ static int service_channel(relay_t *r, int i) {
         }
         return 0;
     case CH_CONNECTING: {
-        struct pollfd p = { .fd = c->fd, .events = POLLOUT };
+        fd_set wfds;
+        FD_ZERO(&wfds);
+        FD_SET(c->fd, &wfds);
+        struct timeval tv = { 0, 0 };
         int err = 0;
         socklen_t el = sizeof err;
-        if (poll(&p, 1, 0) > 0) {
+        if (select(c->fd + 1, NULL, &wfds, NULL, &tv) > 0) {
             if (getsockopt(c->fd, SOL_SOCKET, SO_ERROR, &err, &el) == 0 && err == 0) open_channel(c);
             else ch_local_close(c, 0);
         } else if ((uint32_t)(r->now_ms - c->connect_ms) > RELAY_CONNECT_MS) {
