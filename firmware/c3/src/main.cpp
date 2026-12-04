@@ -13,6 +13,7 @@ extern "C" {
 #include "driver/gpio.h"
 #include "driver/spi_slave.h"
 #include "esp_random.h"
+#include "esp_rom_sys.h"
 #include "relay.h"
 #include "wifipolicy.h"
 }
@@ -33,6 +34,19 @@ static volatile int link_up;
 static WebServer diag(8080);                          // plain-text status for debugging over WiFi: http://192.168.4.1:8080/
 static volatile uint8_t last_rx_head[12];             // first bytes of the last frame received, to diagnose wiring and alignment
 static volatile uint32_t spi_done;                     // completed SPI transactions: 0 means CS/CLK never reach the C3
+
+// Sample the four SPI pins 1000 times each: shows which of the master's lines really arrive at this board.
+static void sample_pins(int *sck, int *miso, int *mosi, int *cs) {
+    int a = 0, b = 0, c = 0, d = 0;
+    for (int i = 0; i < 1000; i++) {
+        a += gpio_get_level((gpio_num_t)PIN_SCK);
+        b += gpio_get_level((gpio_num_t)PIN_MISO);
+        c += gpio_get_level((gpio_num_t)PIN_MOSI);
+        d += gpio_get_level((gpio_num_t)PIN_CS);
+        esp_rom_delay_us(2);
+    }
+    *sck = a; *miso = b; *mosi = c; *cs = d;
+}
 
 static void queue_trans(int i) {
     sl_prepare(&relay.link, tx_buf[i]);
@@ -202,6 +216,13 @@ void loop() {
         Serial.printf("wifi: home network, open http://%s/ or http://%s.local/\n", WiFi.localIP().toString().c_str(), MDNS_NAME);
     }
     was_sta = sta;
+    static uint32_t last_pins;
+    if (!link_up && now - last_pins >= 1000) {
+        int sck, miso, mosi, cs;
+        sample_pins(&sck, &miso, &mosi, &cs);
+        Serial.printf("pins high of 1000: SCK(%d) %d, MISO(%d) %d, MOSI(%d) %d, CS(%d) %d\n", PIN_SCK, sck, PIN_MISO, miso, PIN_MOSI, mosi, PIN_CS, cs);
+        last_pins = now;
+    }
     if (now - last_log >= (link_up ? 30000u : 5000u)) {
         Serial.printf("status: link %s, spi transactions %u, frames ok %u bad %u, %d connection(s), heap %u, chip %.1f C, rx %02x %02x %02x %02x %02x %02x %02x %02x\n", link_up ? "up" : "down",
                       (unsigned)spi_done, (unsigned)relay.link.rx_ok, (unsigned)relay.link.rx_bad, relay_open_count(&relay), (unsigned)ESP.getFreeHeap(),
