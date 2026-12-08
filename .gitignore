@@ -6,3 +6,7 @@
 .codegraph/
 firmware/xiao/config/config.h
 firmware/c3/config/config.h
+
+# eye videos and tracking results: never commit
+data/
+__pycache__/
