@@ -18,7 +18,7 @@ from PyQt5.QtCore import QByteArray, QPointF, QRectF, QSettings, Qt, QTimer, QUr
 from PyQt5.QtGui import QColor, QImage, QPainter, QPen
 from PyQt5.QtNetwork import QNetworkAccessManager, QNetworkRequest
 from PyQt5.QtWebSockets import QWebSocket
-from PyQt5.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QProgressBar,
+from PyQt5.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMessageBox, QProgressBar,
                              QPushButton, QVBoxLayout, QWidget)
 
 START_CODE = b"\x00\x00\x00\x01"
@@ -171,17 +171,20 @@ class CameraPanel(QWidget):
         self.net = QNetworkAccessManager(self)
         self.recording = False
         self.downloading = None
-        settings = QSettings("eyes", "pupil-tracker")
-        self.host = QLineEdit(settings.value("camera_host", "192.168.4.1"))
-        self.host.setToolTip("host or host:port of the camera. Join its wifi (EYES-CAM) or the same network first.")
-        self.connect_button = QPushButton("Connect")
+        saved = QSettings("eyes", "pupil-tracker").value("camera_host", "")
+        # the camera's own wifi (the C3 is 192.168.4.1), then the home network where it answers to its mDNS name
+        self.hosts = list(dict.fromkeys(h for h in (saved, "192.168.4.1", "eyes-cam.local") if h))
+        self.current = None  # the host that answered
+        self.searching = QLabel()
+        self.searching.setProperty("muted", True)
         self.image = LiveImage()
         self.record = QPushButton("\u25cf  Record")
         self.record.setObjectName("record")
+        self.record.setMinimumWidth(150)  # else the layout squeezes the pill
         self.clock = QLabel("00:00:00")
         self.clock.setObjectName("clock")
         self.clock.setAlignment(Qt.AlignRight)
-        self.clock.setStyleSheet("font-size: 30px;")  # the tracker's 8-digit clock is wider than the room left of the button
+        self.clock.setStyleSheet("font-size: 22px;")  # the tracker's 8-digit clock is wider than the room left of the button
         self.sub = QLabel("Not recording")
         self.sub.setProperty("muted", True)
         self.sub.setAlignment(Qt.AlignRight)
@@ -198,9 +201,6 @@ class CameraPanel(QWidget):
         self.message = QLabel()
         self.message.setWordWrap(True)
 
-        top = QHBoxLayout()
-        for w in (QLabel("Camera"), self.host, self.connect_button):
-            top.addWidget(w, 1 if w is self.host else 0)
         facts = QGridLayout()
         for row, (name, label) in enumerate(self.facts.items()):
             facts.addWidget(QLabel(name), row, 0)
@@ -235,29 +235,48 @@ class CameraPanel(QWidget):
         body.addWidget(column)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addLayout(top)
+        layout.addWidget(self.searching)
         layout.addLayout(body, 1)
         self.poll = QTimer(self)
         self.poll.setInterval(2000)
         self.poll.timeout.connect(self.refresh)
         self.retry = QTimer(self)
         self.retry.setSingleShot(True)
-        self.retry.timeout.connect(self.open_live)
-        self.connect_button.clicked.connect(self.start)
-        self.host.returnPressed.connect(self.start)
+        self.retry.timeout.connect(self.discover)
         self.record.clicked.connect(self.toggle_record)
         self.download.clicked.connect(self.start_download)
         self.delete.clicked.connect(self.delete_session)
 
     # -- connection --------------------------------------------------------------
     def base(self):
-        return "http://" + self.host.text().strip().rstrip("/")
+        return "http://" + self.current
 
     def start(self):
-        QSettings("eyes", "pupil-tracker").setValue("camera_host", self.host.text().strip())
         self.poll.start()
-        self.open_live()
-        self.refresh()
+        self.discover()
+
+    def discover(self):
+        """Ask every known address at once; the first that answers is the camera."""
+        self.searching.setText("Looking for the camera (" + ", ".join(self.hosts) + ")...")
+        self.asked = len(self.hosts)
+        for host in self.hosts:
+            request = QNetworkRequest(QUrl(f"http://{host}/api/status"))
+            request.setTransferTimeout(2000)
+            reply = self.net.get(request)
+            reply.finished.connect(partial(self.found, reply, host))
+
+    def found(self, reply, host):
+        ok = reply.attribute(QNetworkRequest.HttpStatusCodeAttribute) == 200
+        reply.deleteLater()
+        self.asked -= 1
+        if ok and self.current != host and not self.socket:
+            self.current = host
+            QSettings("eyes", "pupil-tracker").setValue("camera_host", host)
+            self.searching.setText(f"Camera at {host}")
+            self.open_live()
+            self.refresh()
+        elif not ok and self.asked == 0 and not self.socket:
+            self.retry.start(1000)
 
     def stop(self):
         """Leave the tab: free the camera's viewer slot (it serves 3)."""
@@ -266,11 +285,14 @@ class CameraPanel(QWidget):
         self.close_live()
 
     def close_live(self):
-        if self.socket:
-            self.socket.disconnected.disconnect()
-            self.socket.abort()
-            self.socket.deleteLater()
-            self.socket = None
+        socket, self.socket = self.socket, None
+        if socket:
+            try:
+                socket.disconnected.disconnect()
+                socket.abort()
+                socket.deleteLater()
+            except RuntimeError:  # Qt already deleted it (the window is closing)
+                pass
 
     def open_live(self):
         self.close_live()
@@ -279,12 +301,14 @@ class CameraPanel(QWidget):
         self.socket.binaryMessageReceived.connect(self.on_binary)
         self.socket.textMessageReceived.connect(self.on_text)
         self.socket.disconnected.connect(self.lost)
-        self.socket.open(QUrl("ws://" + self.host.text().strip() + "/live"))
+        self.socket.open(QUrl("ws://" + self.current + "/live"))
 
     def lost(self):
         self.image.image = None
         self.image.note = "No picture. Is the computer on the camera's network?"
         self.image.update()
+        self.close_live()
+        self.current = None  # the camera may have come back on another address
         self.retry.start(2000)
 
     def on_text(self, text):
@@ -321,6 +345,8 @@ class CameraPanel(QWidget):
             done(status, body)
 
     def refresh(self):
+        if not self.current:
+            return
         self.call("GET", "/api/status", self.on_status)
         self.call("GET", "/api/sessions", self.on_sessions)
 
@@ -421,7 +447,7 @@ def selftest(host="127.0.0.1:8080"):
     app = QApplication.instance() or QApplication(sys.argv[:1])
     with tempfile.TemporaryDirectory() as tmp:
         panel = CameraPanel(tmp)
-        panel.host.setText(host)
+        panel.hosts = [host]
         got = []
         original = panel.image.show_frame
         panel.image.show_frame = lambda f: (got.append(f.shape), original(f))
