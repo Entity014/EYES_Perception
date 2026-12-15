@@ -9,15 +9,17 @@ import json
 from functools import partial
 import struct
 import sys
+from datetime import datetime
 from pathlib import Path
 
 import av
 import numpy as np
 from PyQt5.QtCore import QByteArray, QPointF, QRectF, QSettings, Qt, QTimer, QUrl, pyqtSignal
-from PyQt5.QtGui import QColor, QImage, QPainter
+from PyQt5.QtGui import QColor, QImage, QPainter, QPen
 from PyQt5.QtNetwork import QNetworkAccessManager, QNetworkRequest
 from PyQt5.QtWebSockets import QWebSocket
-from PyQt5.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton, QVBoxLayout, QWidget
+from PyQt5.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QProgressBar,
+                             QPushButton, QVBoxLayout, QWidget)
 
 START_CODE = b"\x00\x00\x00\x01"
 
@@ -76,34 +78,88 @@ class H264Feed:
 
 
 class LiveImage(QWidget):
-    """The newest frame, centred, with the camera's own aspect."""
+    """The viewfinder: the newest frame, centred, with the camera's own aspect, a recording tally and a Grid button."""
 
     def __init__(self):
         super().__init__()
         self.image = None
         self.note = "Connecting to the camera..."
+        self.tally = None  # "00:00:12" while recording
+        self.size = self.fps = ""
         self.setMinimumSize(320, 240)
+        self.grid = QPushButton("Grid", self)
+        self.grid.setObjectName("vf")
+        self.grid.setCheckable(True)
+        self.grid.setFocusPolicy(Qt.NoFocus)
+        self.grid.toggled.connect(self.update)
+
+    def resizeEvent(self, _):
+        self.grid.adjustSize()
+        self.grid.move(self.width() - self.grid.width() - 12, 12)
 
     def show_frame(self, bgr):
         bgr = np.ascontiguousarray(bgr)
         h, w = bgr.shape[:2]
         self.image = QImage(bgr.data, w, h, 3 * w, QImage.Format_BGR888).copy()  # copy: bgr is freed after this call
+        self.size = f"{w}\u00d7{h}"
         self.update()
 
     def paintEvent(self, _):
         p = QPainter(self)
-        p.fillRect(self.rect(), QColor("#000"))
+        p.setRenderHint(QPainter.Antialiasing)
+        p.fillRect(self.rect(), QColor("#0E1214"))
+        ink = QColor("#F2F4F3")
         if self.image:
             s = min(self.width() / self.image.width(), self.height() / self.image.height())
             w, h = self.image.width() * s, self.image.height() * s
-            p.drawImage(QRectF((self.width() - w) / 2, (self.height() - h) / 2, w, h), self.image)
+            area = QRectF((self.width() - w) / 2, (self.height() - h) / 2, w, h)
+            p.drawImage(area, self.image)
+            if self.grid.isChecked():
+                p.setPen(QPen(QColor(255, 255, 255, 90), 1))
+                for k in (1, 2):
+                    p.drawLine(QPointF(area.left() + w * k / 3, area.top()), QPointF(area.left() + w * k / 3, area.bottom()))
+                    p.drawLine(QPointF(area.left(), area.top() + h * k / 3), QPointF(area.right(), area.top() + h * k / 3))
         else:
-            p.setPen(QColor("#aaa"))
+            p.setPen(QColor("#9AA3A7"))
             p.drawText(self.rect(), Qt.AlignCenter, self.note)
+        if self.tally:
+            p.setBrush(QColor("#F0483C"))
+            p.setPen(Qt.NoPen)
+            p.drawEllipse(QPointF(24, 24), 5, 5)
+            p.setPen(ink)
+            p.drawText(QRectF(36, 12, 160, 24), Qt.AlignLeft | Qt.AlignVCenter, self.tally)
+        p.setPen(ink)
+        p.drawText(QRectF(12, self.height() - 32, self.width() - 24, 24), Qt.AlignLeft | Qt.AlignVCenter, f"{self.size}  {self.fps}" if self.image else "")
+
+
+def panel(*rows):
+    """A rounded card like the tracker's side column (styled by the window's style sheet)."""
+    box = QFrame()
+    box.setObjectName("panel")
+    column = QVBoxLayout(box)
+    column.setContentsMargins(16, 14, 16, 14)
+    column.setSpacing(8)
+    for row in rows:
+        if isinstance(row, str):
+            heading = QLabel(row)
+            heading.setObjectName("heading")
+            column.addWidget(heading)
+        elif isinstance(row, QWidget):
+            column.addWidget(row, 1 if isinstance(row, QListWidget) else 0)
+        else:
+            column.addLayout(row)
+    return box
+
+
+def hms(seconds):
+    return f"{seconds // 3600:02d}:{seconds // 60 % 60:02d}:{seconds % 60:02d}"
 
 
 class CameraPanel(QWidget):
-    """Live view, Record / Stop and the camera's recordings. downloaded(path) fires when a clip is saved."""
+    """The camera page: live view, Record / Stop, storage and the camera's recordings (laid out like the camera's own web page).
+
+    downloaded(path) fires when a recording is saved.
+    """
 
     downloaded = pyqtSignal(str)
 
@@ -120,28 +176,65 @@ class CameraPanel(QWidget):
         self.host.setToolTip("host or host:port of the camera. Join its wifi (EYES-CAM) or the same network first.")
         self.connect_button = QPushButton("Connect")
         self.image = LiveImage()
-        self.record = QPushButton("●  Record")
+        self.record = QPushButton("\u25cf  Record")
         self.record.setObjectName("record")
-        self.status = QLabel()
+        self.clock = QLabel("00:00:00")
+        self.clock.setObjectName("clock")
+        self.clock.setAlignment(Qt.AlignRight)
+        self.clock.setStyleSheet("font-size: 30px;")  # the tracker's 8-digit clock is wider than the room left of the button
+        self.sub = QLabel("Not recording")
+        self.sub.setProperty("muted", True)
+        self.sub.setAlignment(Qt.AlignRight)
+        self.meter = QProgressBar()
+        self.meter.setTextVisible(False)
+        self.used = QLabel("\u2014")
+        self.left = QLabel()
+        self.left.setProperty("muted", True)
+        self.facts = {name: QLabel("\u2014") for name in ("Video signal", "Clock", "Dropped during recording", "Live viewers")}
         self.sessions = QListWidget()
         self.sessions.setFocusPolicy(Qt.NoFocus)
         self.download = QPushButton("Download and open")
+        self.delete = QPushButton("Delete")
+        self.message = QLabel()
+        self.message.setWordWrap(True)
+
         top = QHBoxLayout()
         for w in (QLabel("Camera"), self.host, self.connect_button):
             top.addWidget(w, 1 if w is self.host else 0)
+        facts = QGridLayout()
+        for row, (name, label) in enumerate(self.facts.items()):
+            facts.addWidget(QLabel(name), row, 0)
+            label.setAlignment(Qt.AlignRight)
+            facts.addWidget(label, row, 1)
+        stage = QVBoxLayout()
+        stage.setSpacing(16)
+        stage.addWidget(self.image, 1)
+        stage.addWidget(panel("Camera status", facts))
+        rec_row = QHBoxLayout()
+        rec_row.addWidget(self.record, 0, Qt.AlignVCenter)
+        rec_row.addStretch(1)
+        times = QVBoxLayout()
+        times.setSpacing(0)
+        times.addWidget(self.clock)
+        times.addWidget(self.sub)
+        rec_row.addLayout(times)
+        buttons = QHBoxLayout()
+        buttons.addWidget(self.download, 1)
+        buttons.addWidget(self.delete)
         side = QVBoxLayout()
-        side.addWidget(self.record)
-        side.addWidget(self.status)
-        side.addWidget(QLabel("Recordings on the camera"))
-        side.addWidget(self.sessions, 1)
-        side.addWidget(self.download)
-        body = QHBoxLayout()
-        body.addWidget(self.image, 1)
+        side.setSpacing(16)
+        side.addWidget(panel(rec_row))
+        side.addWidget(panel("Storage", self.meter, self.used, self.left))
+        side.addWidget(panel("Recordings", self.sessions, buttons, self.message), 1)
         column = QWidget()
         column.setFixedWidth(340)
         column.setLayout(side)
+        body = QHBoxLayout()
+        body.setSpacing(16)
+        body.addLayout(stage, 1)
         body.addWidget(column)
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.addLayout(top)
         layout.addLayout(body, 1)
         self.poll = QTimer(self)
@@ -154,6 +247,7 @@ class CameraPanel(QWidget):
         self.host.returnPressed.connect(self.start)
         self.record.clicked.connect(self.toggle_record)
         self.download.clicked.connect(self.start_download)
+        self.delete.clicked.connect(self.delete_session)
 
     # -- connection --------------------------------------------------------------
     def base(self):
@@ -232,16 +326,29 @@ class CameraPanel(QWidget):
 
     def on_status(self, status, body):
         if status != 200:
-            self.status.setText("camera not reachable")
+            self.facts["Video signal"].setText("no connection")
             return
         s = json.loads(body)
         self.recording = s["recording"]
-        self.record.setText("■  Stop" if self.recording else "●  Record")
+        self.record.setText("\u25a0  Stop" if self.recording else "\u25cf  Record")
         self.record.setProperty("busy", self.recording)
         self.record.style().unpolish(self.record)
         self.record.style().polish(self.record)
-        left = s["free_bytes"] / 1e9
-        self.status.setText(f"{'REC ' + str(s['rec_ms'] // 1000) + ' s' if self.recording else 'idle'}  |  {s['fps']:.0f} fps  |  {left:.1f} GB free")
+        seconds = s["rec_ms"] // 1000
+        self.clock.setText(hms(seconds))
+        self.sub.setText(f"Part {s['part']}" if self.recording else {"disk_full": "Stopped: card full", "quota": "Stopped: limit reached"}.get(s["stop_reason"], "Not recording"))
+        self.image.tally = hms(seconds) if self.recording else None
+        self.image.update()
+        cap = s["cap_bytes"] or (s["used_bytes"] + s["free_bytes"])
+        self.meter.setValue(round(1000 * s["used_bytes"] / cap) if cap else 0)
+        self.meter.setMaximum(1000)
+        self.used.setText(f"{s['used_bytes'] / 1e9:.1f} GB of recordings")
+        self.left.setText(f"{s['free_bytes'] / 1e9:.1f} GB free")
+        self.facts["Video signal"].setText("OK" if s["rtsp_connected"] else "none")
+        self.facts["Clock"].setText("set" if s["clock_set"] else "not set")
+        self.facts["Dropped during recording"].setText(str(s["gaps"]))
+        self.facts["Live viewers"].setText(str(s["live_clients"]))
+        self.image.fps = f"{s['fps']:.0f} fps"
 
     def on_sessions(self, status, body):
         if status != 200:
@@ -249,15 +356,30 @@ class CameraPanel(QWidget):
         keep = self.sessions.currentItem().data(Qt.UserRole) if self.sessions.currentItem() else None
         self.sessions.clear()
         for s in json.loads(body):
-            item = QListWidgetItem(f"{s['id']}\n{s['duration_ms'] / 1000:.0f} s  {s['bytes'] / 1e6:.1f} MB" + ("  recording" if s["recording"] else ""))
+            when = datetime.fromtimestamp(s["start_ms"] / 1000).strftime("%d %b %H:%M") if s["start_ms"] > 0 else s["id"]
+            item = QListWidgetItem(f"{when}\n{s['duration_ms'] / 1000:.0f} s  {s['bytes'] / 1e6:.1f} MB" + ("  recording" if s["recording"] else ""))
             item.setData(Qt.UserRole, s["id"])
+            item.setToolTip(s["id"])
             self.sessions.addItem(item)
             if s["id"] == keep:
                 self.sessions.setCurrentItem(item)
 
+    def delete_session(self):
+        item = self.sessions.currentItem()
+        if not item:
+            return
+        name = item.data(Qt.UserRole)
+        if QMessageBox.question(self, "Delete", f"Delete {name} from the camera? This cannot be undone.") != QMessageBox.Yes:
+            return
+        reply = self.net.deleteResource(QNetworkRequest(QUrl(f"{self.base()}/api/sessions/{name}")))
+        reply.finished.connect(partial(self.answered, reply, lambda status, body: (self.say("cannot delete a session that is recording") if status == 409 else None, self.refresh())))
+
+    def say(self, text):
+        self.message.setText(text)
+
     def toggle_record(self):
         self.call("POST", "/api/record/stop" if self.recording else "/api/record/start",
-                  lambda status, body: (self.status.setText(f"cannot do that: {body.decode(errors='replace')}") if status != 200 else None, self.refresh()))
+                  lambda status, body: (self.message.setText(f"cannot do that: {body.decode(errors='replace')}") if status != 200 else None, self.refresh()))
 
     # -- download ----------------------------------------------------------------
     def start_download(self):
@@ -273,7 +395,7 @@ class CameraPanel(QWidget):
         self.downloading = reply
         self.download.setEnabled(False)
         reply.readyRead.connect(lambda: out.write(bytes(reply.readAll())))
-        reply.downloadProgress.connect(lambda got, total: self.status.setText(f"downloading {got / 1e6:.1f} / {total / 1e6:.1f} MB"))
+        reply.downloadProgress.connect(lambda got, total: self.message.setText(f"downloading {got / 1e6:.1f} / {total / 1e6:.1f} MB"))
 
         def finished():
             out.write(bytes(reply.readAll()))
@@ -287,7 +409,7 @@ class CameraPanel(QWidget):
                 self.downloaded.emit(str(target))
             else:
                 part.unlink(missing_ok=True)
-                self.status.setText("download failed (a session that is still recording cannot be downloaded)")
+                self.message.setText("download failed (a session that is still recording cannot be downloaded)")
         reply.finished.connect(finished)
 
 
