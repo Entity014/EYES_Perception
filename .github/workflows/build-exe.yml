@@ -2,7 +2,9 @@ name: build-exe
 on:
   workflow_dispatch:
   push:
-    paths: ["script/**"]
+    tags: ["v*"]  # git tag v0.1.0 && git push origin v0.1.0 -> a Release with the exe
+permissions:
+  contents: write
 jobs:
   exe:
     runs-on: windows-latest
@@ -20,3 +22,7 @@ jobs:
         with:
           name: PupilTracker-windows
           path: script/dist/PupilTracker.exe
+      - if: startsWith(github.ref, 'refs/tags/')
+        run: gh release create "$env:GITHUB_REF_NAME" dist/PupilTracker.exe --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
