@@ -238,7 +238,7 @@ def selftest():
     pos, status = pf.update((420.0, 160.0), maps[0])  # a false detection does not drag it away
     assert status == "outlier" and abs(pos[0] - 260) < 8, (pos, status)
     d = displacement([(10.0, 10.0), None, (13.0, 6.0)], (10.0, 10.0))
-    assert tuple(d[2]) == (3.0, 4.0) and np.isnan(d[1]).all(), d  # right and up positive
+    assert tuple(d[2]) == (-3.0, 4.0) and np.isnan(d[1]).all(), d  # left and up positive
     assert np.isnan(displacement([None, None], (0, 0))).all() and roi_center((10, 20, 100, 60)) == (60, 50)
     print("selftest ok")
 
@@ -277,10 +277,10 @@ def trajectory_image(roi_image, roi, path):
 def displacement(path, center):
     """Per frame (horizontal, vertical) distance in px from the eye centre (0, 0); NaN where lost.
 
-    Right and up are positive.
+    The subject's left and up are positive; the picture is a mirror, so their left is picture left.
     """
     xy = np.array([p if p else (np.nan, np.nan) for p in path], float).reshape(-1, 2)
-    return (xy - center) * (1, -1)
+    return (xy - center) * (-1, -1)
 
 
 def roi_center(roi):
@@ -320,7 +320,7 @@ def plot_series(file, disp, fps, statuses):
     t = np.arange(len(disp)) / fps
     fig = Figure(figsize=(12, 6), dpi=130, layout="constrained")
     axes = fig.subplots(2, 1, sharex=True)
-    for axis, values, name, color in zip(axes, disp.T, ("x (right +)", "y (up +)"),
+    for axis, values, name, color in zip(axes, disp.T, ("left (+) / right (-)", "up (+) / down (-)"),
                                          ("tab:blue", "tab:orange")):
         axis.plot(t, values, color=color, linewidth=1)
         axis.axhline(0, color="0.6", linewidth=0.8)

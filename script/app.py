@@ -295,7 +295,7 @@ class Timeline(QWidget):
     """Horizontal and vertical distance (px) against time. It is also the seek bar."""
 
     seek = pyqtSignal(int)
-    LEFT = 82  # room for the name, the current value and the axis numbers
+    LEFT = 112  # room for the name, the current value and the axis numbers
 
     def __init__(self):
         super().__init__()
@@ -343,14 +343,14 @@ class Timeline(QWidget):
             return at(min(seconds * self.fps, span))
 
         lanes = (QRectF(self.LEFT, 8, width, 72), QRectF(self.LEFT, 92, width, 72))
-        for lane, name, color, column in zip(lanes, ("x", "y"), (THEME["focus"], THEME["warn"]), (0, 1)):
+        for lane, name, color, column in zip(lanes, ("left (+)\nright (-)", "up (+)\ndown (-)"), (THEME["focus"], THEME["warn"]), (0, 1)):
             values = [float(v) if np.isfinite(v) else None for v in self.result["disp"][:, column]] if self.result else []
             seen = [v for v in values if v is not None]
             now = values[self.index] if self.index < len(values) else None
             p.setFont(base)
             p.setPen(QColor(color))
             label = name if now is None else f"{name}\n{now:+.0f}"
-            p.drawText(QRectF(0, lane.y(), 38, lane.height()), Qt.AlignLeft | Qt.AlignVCenter, label)
+            p.drawText(QRectF(0, lane.y(), 68, lane.height()), Qt.AlignLeft | Qt.AlignVCenter, label)
 
             low, high = (min(seen + [0.0]), max(seen + [0.0])) if seen else (-1.0, 1.0)
             step = max(1, nice_step(max(high - low, 1), 3))
@@ -368,7 +368,7 @@ class Timeline(QWidget):
                 p.drawLine(QPointF(self.LEFT, level(v)), QPointF(right, level(v)))
                 if seen:
                     p.setPen(axis_pen)
-                    p.drawText(QRectF(36, level(v) - 7, self.LEFT - 42, 14), Qt.AlignRight | Qt.AlignVCenter,
+                    p.drawText(QRectF(66, level(v) - 7, self.LEFT - 72, 14), Qt.AlignRight | Qt.AlignVCenter,
                                f"{v:+.0f}" if v else "0")
             p.setPen(QPen(grid, 1))
             for seconds in times:
@@ -519,7 +519,8 @@ class Window(QWidget):
         self.setWindowTitle("Pupil tracker")
         self.resize(1280, 820)
         self.out_root = out_root
-        self.raw_dir = Path(raw_dir) if raw_dir else Path(__file__).resolve().parent.parent / "data" / "raw"
+        self.raw_dir = Path(raw_dir) if raw_dir else (Path(sys.executable).parent if getattr(sys, "frozen", False)
+                                                  else Path(__file__).resolve().parent.parent) / "data" / "raw"  # frozen: next to the exe
         self.cap = self.video = self.worker = self.result = None
         self.index = self.frames = 0
         self.step, self.fps = 1, 30.0
@@ -1042,7 +1043,7 @@ def selftest(shot=None, video=None, theme=None):
         cx, cy = window.result["center"]
         window.set_center((cx + 10, cy + 5))  # graph and CSV follow without tracking again
         moved = window.result["disp"] - before
-        assert np.allclose(moved[np.isfinite(moved[:, 0])], (-10, 5))  # NaN rows are lost frames
+        assert np.allclose(moved[np.isfinite(moved[:, 0])], (10, 5))  # NaN rows are lost frames
         first = window.result["csv"].read_text().splitlines()[1].split(",")
         assert len(first) == 10 and abs(float(first[8]) - window.result["disp"][0, 0]) < 0.06, first
         window.result["series"].unlink()
@@ -1110,4 +1111,5 @@ def main():
 
 
 if __name__ == "__main__":
+    multiprocessing.freeze_support()  # the frozen exe starts its tracking process by re-running itself
     main()
