@@ -266,11 +266,11 @@ def trajectory_image(roi_image, roi, path):
     """The whole path over the ROI image at 2x, blue (start) to red (end)."""
     x, y = roi[:2]
     canvas = cv2.resize(roi_image, None, fx=2, fy=2)
-    colors = cv2.applyColorMap(np.linspace(0, 255, max(len(path), 1)).astype(np.uint8), cv2.COLORMAP_JET)
+    colors = cv2.applyColorMap(np.linspace(0, 255, max(len(path), 1)).astype(np.uint8), cv2.COLORMAP_JET).reshape(-1, 3)  # OpenCV 5 drops the middle axis
     for i, (p0, p1) in enumerate(zip(path, path[1:])):
         if p0 and p1:
             a, b = ((int((px - x) * 2), int((py - y) * 2)) for px, py in (p0, p1))
-            cv2.line(canvas, a, b, colors[i, 0].tolist(), 1, cv2.LINE_AA)
+            cv2.line(canvas, a, b, colors[i].tolist(), 1, cv2.LINE_AA)
     return canvas
 
 

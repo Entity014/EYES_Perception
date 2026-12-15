@@ -22,9 +22,14 @@ import numpy as np
 from PyQt5.QtCore import QPointF, QRect, QRectF, QSettings, Qt, QThread, QTimer, QUrl, pyqtSignal
 from PyQt5.QtGui import QColor, QDesktopServices, QFont, QFontDatabase, QImage, QKeySequence, QPainter, QPen, QPolygonF
 from PyQt5.QtWidgets import (QApplication, QButtonGroup, QFileDialog, QFrame, QListWidget, QListWidgetItem, QHBoxLayout, QLabel, QProgressBar,
-                             QPushButton, QShortcut, QVBoxLayout, QWidget)
+                             QPushButton, QShortcut, QStackedWidget, QVBoxLayout, QWidget)
 
 import track_pupil as tp
+
+try:
+    import camera  # needs av and QtWebSockets; without them the app is just the tracker
+except ImportError:
+    camera = None
 
 # opencv-python points Qt at its own plugins, which then fail to load next to PyQt5
 os.environ.pop("QT_QPA_PLATFORM_PLUGIN_PATH", None)
@@ -68,12 +73,12 @@ QPushButton#vf {{ background: rgba(0, 0, 0, 115); color: {VF_INK}; border: 1px s
 QPushButton#vf:checked {{ background: rgba(255, 255, 255, 217); color: #111111; }}
 QPushButton#vf:disabled {{ color: rgba(255, 255, 255, 90); }}
 QPushButton#vf:checked:disabled {{ background: rgba(255, 255, 255, 110); color: #111111; }}
-QFrame#panel QFrame#seg {{ background: {t['base']}; border-radius: 8px; }}
-QFrame#panel QFrame#seg QPushButton {{ background: transparent; border: none; border-radius: 6px; padding: 4px 10px;
+QFrame#seg {{ background: {t['base']}; border-radius: 8px; }}
+QFrame#seg QPushButton {{ background: transparent; border: none; border-radius: 6px; padding: 4px 10px;
     color: {t['muted']}; }}
-QFrame#panel QFrame#seg QPushButton:hover {{ color: {t['ink']}; }}
-QFrame#panel QFrame#seg QPushButton:checked {{ background: {t['ink']}; color: {t['surface']}; font-weight: bold; }}
-QFrame#panel QFrame#seg QPushButton:checked:disabled {{ background: {t['line']}; color: {t['muted']}; }}
+QFrame#seg QPushButton:hover {{ color: {t['ink']}; }}
+QFrame#seg QPushButton:checked {{ background: {t['ink']}; color: {t['surface']}; font-weight: bold; }}
+QFrame#seg QPushButton:checked:disabled {{ background: {t['line']}; color: {t['muted']}; }}
 QListWidget {{ background: {t['surface']}; border: none; outline: none; }}
 QListWidget::item {{ padding: 8px 6px; border-radius: 6px; }}
 QListWidget::item:selected {{ background: {t['base']}; color: {t['ink']}; }}
@@ -618,7 +623,10 @@ class Window(QWidget):
 
         title = QLabel("EYES pupil tracker")
         title.setObjectName("title")
-        head = line(title, None, self.conn, self.theme_button)
+        self.tabs = Segmented((("Tracker", 0), ("Camera", 1)))
+        self.tabs.setFixedWidth(220)
+        head = line(title, self.tabs if camera else None, None, self.conn, self.theme_button)
+        self.tabs.setVisible(camera is not None)
 
         stage = QVBoxLayout()
         stage.setSpacing(16)
@@ -634,7 +642,16 @@ class Window(QWidget):
         layout.setContentsMargins(16, 12, 16, 16)
         layout.setSpacing(12)
         layout.addLayout(head)
-        layout.addLayout(body, 1)
+        self.pages = QStackedWidget()
+        tracker_page = QWidget()
+        tracker_page.setLayout(body)
+        self.pages.addWidget(tracker_page)
+        if camera:
+            self.camera = camera.CameraPanel(self.raw_dir)
+            self.pages.addWidget(self.camera)
+            self.tabs.changed.connect(self.switch_page)
+            self.camera.downloaded.connect(self.clip_downloaded)
+        layout.addWidget(self.pages, 1)
         self.apply_theme(QSettings("eyes", "pupil-tracker").value("theme", "dark"))
         self.theme_button.clicked.connect(self.switch_theme)
         self.videos.itemClicked.connect(self.open_listed)
@@ -661,6 +678,18 @@ class Window(QWidget):
         QShortcut(QKeySequence(Qt.Key_Right), self, lambda: self.show_frame(self.index + 1))
         self.videos.setFocusPolicy(Qt.NoFocus)  # keys must reach the shortcuts, not move the list
         self.refresh_controls()
+
+    # -- camera tab ----------------------------------------------------------
+    def switch_page(self):
+        camera_page = self.tabs.currentData() == 1
+        self.pages.setCurrentIndex(int(camera_page))
+        self.camera.start() if camera_page else self.camera.stop()  # a closed tab must not hold one of the camera's 3 viewer slots
+
+    def clip_downloaded(self, path):
+        self.list_videos()
+        if self.worker is None:  # do not pull the clip from under a running track
+            self.tabs.setCurrentIndex(0)
+            self.load(path)
 
     # -- theme ---------------------------------------------------------------
     def apply_theme(self, name):
