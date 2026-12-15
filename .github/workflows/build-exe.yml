@@ -18,11 +18,17 @@ jobs:
           python-version: "3.11"
       - run: python -m pip install -r requirements-build.txt
       - run: python -m PyInstaller --noconfirm --onefile --windowed --name PupilTracker --add-data "assets;assets" app.py
+      - name: Pack the folder people unzip
+        run: |
+          New-Item -ItemType Directory -Force PupilTracker/data/raw | Out-Null
+          Copy-Item dist/PupilTracker.exe PupilTracker/
+          Copy-Item README-windows.txt PupilTracker/README.txt
+          Compress-Archive -Path PupilTracker -DestinationPath PupilTracker-windows.zip
       - uses: actions/upload-artifact@v4
         with:
           name: PupilTracker-windows
-          path: script/dist/PupilTracker.exe
+          path: script/PupilTracker-windows.zip
       - if: startsWith(github.ref, 'refs/tags/')
-        run: gh release create "$env:GITHUB_REF_NAME" dist/PupilTracker.exe --generate-notes
+        run: gh release create "$env:GITHUB_REF_NAME" PupilTracker-windows.zip --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
